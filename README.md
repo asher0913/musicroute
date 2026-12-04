@@ -1,40 +1,52 @@
 # MusicRoute
 
-MusicRoute 是一个 macOS 菜单栏工具，能把 Apple Music 转发到内置扬声器、
-有线耳机或 USB 音频输出，并让设备采样率跟随正在播放的曲目。
-开启「只播放 Apple Music」后，选中的输出只会收到 Apple Music 的声音。
+**English** · [简体中文](README.zh-Hans.md)
 
-## 安装与使用
+MusicRoute is a macOS menu bar app that forwards Apple Music to your built-in speakers,
+wired headphones, or USB audio device. It can match the output sample rate to the
+track being played. Turn on **Play Apple Music Only** to keep other apps’ audio out
+of the selected output.
 
-1. 解压 [Release 下载包](https://github.com/asher0913/musicroute/releases)，把
-   `MusicRoute.app` 拖进「应用程序」。
-2. 打开 MusicRoute，点菜单栏的波形图标，选「安装虚拟音频驱动」或「更新虚拟音频驱动」，在系统弹窗授权。
-   安装时音乐可能短暂中断。
-3. 选「开始 Apple Music 转发」。首次启动时，按提示允许「系统音频录制」。
-4. 在「输出设备」里选自动或指定设备，在「菜单栏显示」里选择采样率、PCM 码率、
-   两项一起或仅图标。
-5. 转发时，macOS 的声音输出列表会显示「MusicRoute」。停止转发或退出应用后，
-   原有输出会恢复，列表也会自动隐藏 MusicRoute。停止后可在同一菜单移除虚拟驱动。
+## Install and use
 
-需要 macOS 15.4 或更高版本。下载包包含 Intel 和 Apple 芯片版本。
-开发签名预览版尚未通过 Apple 公证，macOS 的默认安全设置可能阻止打开。
+1. [Download the ZIP from GitHub Releases](https://github.com/asher0913/musicroute/releases),
+   unzip it, and drag `MusicRoute.app` to Applications.
+2. Open MusicRoute and click its waveform icon in the menu bar. The app starts
+   in English. To switch at any time, choose **Language → 简体中文**.
+3. Choose **Install Virtual Audio Driver**, or **Update Virtual Audio Driver**
+   if the menu offers an update. Approve the system prompt. Audio may briefly stop.
+4. Choose **Start Apple Music Forwarding**. When you start for the first time, allow
+   system audio recording when macOS asks.
+5. Choose a device or automatic switching under **Output Device**. Use **Menu Bar
+   Display** to show the output sample rate, PCM bitrate, both, or just the icon.
+6. While forwarding is on, **MusicRoute** appears in the macOS sound output list.
+   Stopping forwarding or quitting restores your previous output and hides MusicRoute.
+   To uninstall the driver, stop forwarding and choose **Remove Virtual Audio Driver**.
 
-## 显示与输出
+MusicRoute requires macOS 15.4 or later. The download includes builds for Apple
+silicon and Intel Macs. The preview uses an Apple Development signature and lacks Apple notarization.
+The default macOS security settings may block it on another Mac.
 
-- 菜单里的「Apple Music」是检测到的曲目采样率。「实际输出」来自设备的回读。
-  当设备支持实际曲目采样率时，MusicRoute 会匹配它。否则会选择设备支持的接近值。
-- PCM 码率按 Core Audio 报告的实际输出采样率、位深和使用的声道计算。
-  Apple Music 网络流量和 ALAC 压缩后的码率是另外的指标。
-- MusicRoute 使用 Apple Music 的播放事件和音频格式日志。某些系统或曲目可能延后
-  提供格式，等待期间会继续使用当前采样率。切换设备采样率时可能短暂静音。
-- 系统音频在本机实时处理，MusicRoute 不会保存音频文件。
+## Sample rate, bitrate, and audio routing
 
-## 从源码构建
+- The **Apple Music** row shows the detected track sample rate. **Actual output**
+  shows the rate reported by the output device. MusicRoute matches the track rate
+  when the device supports it and picks a nearby supported rate otherwise.
+- The PCM bitrate uses the output sample rate, bit depth, and channel count
+  reported by Core Audio. This figure describes the device’s PCM output. It does not measure compressed
+  ALAC bitrate or Apple Music network traffic.
+- MusicRoute uses Apple Music playback events and audio-format logs. If the
+  format arrives late, the device keeps its current rate until detection completes.
+  A sample-rate change can cause a brief pause in audio.
+- MusicRoute processes audio in real time on your Mac and never saves audio files.
 
-安装 Xcode 并配置 macOS 代码签名证书，然后运行 `Tools/build.sh`。
-脚本默认选择本机的 Apple Development 签名。存在多个证书时，设置
-`MUSICROUTE_SIGNING_IDENTITY` 选中需要的身份。构建结果在
-`.build/MusicRoute.app`，运行 `Tools/package.sh` 生成 ZIP。
+## Build from source
 
-虚拟输出基于 Apple 的 NullAudio 示例，使用 [Apple 示例的许可](Driver/LICENSE.txt)。
-其余项目代码采用 [MIT 许可](LICENSE)。
+Install Xcode and configure a macOS signing certificate, then run `Tools/build.sh`.
+The script uses a local Apple Development signing identity by default. To use a
+specific certificate, set `MUSICROUTE_SIGNING_IDENTITY`. The app is built at
+`.build/MusicRoute.app`. Run `Tools/package.sh` to build the release ZIP.
+
+The virtual output is based on Apple’s NullAudio sample and uses the
+[Apple sample license](Driver/LICENSE.txt). The rest of the project is available
+under the [MIT License](LICENSE).

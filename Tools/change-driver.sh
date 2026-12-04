@@ -16,7 +16,7 @@ check_driver() {
 }
 
 if [[ -L "$installed" ]]; then
-  printf '%s\n' '驱动安装位置被符号链接占用。' >&2
+  printf '%s\n' 'The virtual audio driver path is a symbolic link.' >&2
   exit 1
 fi
 

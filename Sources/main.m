@@ -1,4 +1,5 @@
 #import "Route.h"
+#import "Localization.h"
 #import "App.h"
 #import "RateMonitor.h"
 #import <AppKit/AppKit.h>
@@ -88,6 +89,7 @@ int main(int argc, char *argv[]) {
             printf("Restored %s\n", [MRDefaultUID(kAudioHardwarePropertyDefaultOutputDevice) UTF8String]);
             return 0;
         }
+        MRSetLanguage(MRLanguage());
         NSApplication *app = NSApplication.sharedApplication;
         __attribute__((objc_precise_lifetime)) MRApp *delegate = [MRApp new];
         app.delegate = delegate;

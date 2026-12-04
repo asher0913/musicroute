@@ -12,6 +12,17 @@ cp "$root/Driver/LICENSE.txt" "$driver/Contents/Resources/"
 cp "$root/LICENSE" "$bundle/Contents/Resources/LICENSE.txt"
 cp "$root/Sources/Info.plist" "$bundle/Contents/Info.plist"
 cp "$root/Tools/change-driver.sh" "$root/Tools/authorize-driver.applescript" "$bundle/Contents/Resources/"
+for language in en zh-Hans; do
+    cp -R "$root/Resources/$language.lproj" "$bundle/Contents/Resources/"
+done
+iconset="$out/AppIcon.iconset"
+mkdir -p "$iconset"
+for size in 16 32 128 256 512; do
+    /usr/bin/sips -z "$size" "$size" "$root/Resources/AppIcon.png" --out "$iconset/icon_${size}x${size}.png" >/dev/null
+    retina=$((size * 2))
+    /usr/bin/sips -z "$retina" "$retina" "$root/Resources/AppIcon.png" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+done
+/usr/bin/iconutil -c icns "$iconset" -o "$bundle/Contents/Resources/AppIcon.icns"
 xcrun clang "${arch_flags[@]}" -std=gnu17 -O2 -fobjc-arc -fblocks -Wall -Wextra -Werror -mmacosx-version-min=15.4 \
     "$root"/Sources/*.m -framework Foundation -framework AppKit -framework CoreAudio -framework Security \
     -o "$bundle/Contents/MacOS/MusicRoute"

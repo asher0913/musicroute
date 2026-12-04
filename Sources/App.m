@@ -1,3 +1,4 @@
+#import "Localization.h"
 #import "App.h"
 #import "RateMonitor.h"
 #import "Route.h"
@@ -83,7 +84,7 @@ static NSDictionary *OutputForUID(NSArray<NSDictionary *> *outputs, NSString *ui
     if (_active && _actualRate && (_displayMode == 1 || _displayMode == 3)) [labels addObject:RateLabel(_actualRate)];
     if (_active && _bitrate && (_displayMode == 2 || _displayMode == 3)) [labels addObject:BitrateLabel(_bitrate)];
     button.title = labels.count ? [@" " stringByAppendingString:[labels componentsJoinedByString:@" · "]] : @"";
-    button.toolTip = _error ?: (_active ? [NSString stringWithFormat:@"MusicRoute · Apple Music %@ · 输出 %@ · PCM %@",
+    button.toolTip = _error ?: (_active ? [NSString stringWithFormat:MRText(@"MusicRoute · Apple Music %@ · Output %@ · PCM %@"),
                                          RateLabel(_sourceRate), RateLabel(_actualRate), BitrateLabel(_bitrate)] : @"MusicRoute");
     button.accessibilityLabel = @"MusicRoute";
 }
@@ -108,31 +109,31 @@ static NSDictionary *OutputForUID(NSArray<NSDictionary *> *outputs, NSString *ui
     BOOL currentDriver = driver && MRDriverSupportsVisibility();
     NSArray<NSDictionary *> *devices = MROutputs();
     [self addText:@"MusicRoute" to:menu];
-    if (_busy) [self addText:@"正在配置音频…" to:menu];
+    if (_busy) [self addText:MRText(@"Configuring audio…") to:menu];
     if (_error) [self addText:_error to:menu];
     if (_active) {
         NSString *name = OutputForUID(devices, _usedUID)[@"name"] ?: _usedUID;
-        [self addText:[NSString stringWithFormat:@"Apple Music：%@", _sourceRate ? RateLabel(_sourceRate) : @"等待采样率"] to:menu];
-        [self addText:[NSString stringWithFormat:@"实际输出：%@ · %@", name ?: @"—", RateLabel(_actualRate)] to:menu];
-        [self addText:[NSString stringWithFormat:@"PCM 码率：%@", BitrateLabel(_bitrate)] to:menu];
-        if (_detail) [self addText:_detail to:menu];
+        [self addText:[NSString stringWithFormat:MRText(@"Apple Music: %@"), _sourceRate ? RateLabel(_sourceRate) : MRText(@"Waiting for sample rate")] to:menu];
+        [self addText:[NSString stringWithFormat:MRText(@"Actual output: %@ · %@"), name ?: @"—", RateLabel(_actualRate)] to:menu];
+        [self addText:[NSString stringWithFormat:MRText(@"PCM bitrate: %@"), BitrateLabel(_bitrate)] to:menu];
+        if (_detail) [self addText:MRText(_detail) to:menu];
     }
     [menu addItem:NSMenuItem.separatorItem];
     if (currentDriver) {
-        [self addAction:_active ? @"停止并恢复正常声音" : @"开始 Apple Music 转发"
+        [self addAction:_active ? MRText(@"Stop and Restore System Audio") : MRText(@"Start Apple Music Forwarding")
                  action:@selector(toggleRoute:) enabled:!_busy && (devices.count || _active) to:menu];
     } else {
-        [self addAction:driver ? @"更新虚拟音频驱动…" : @"安装虚拟音频驱动…"
+        [self addAction:driver ? MRText(@"Update Virtual Audio Driver…") : MRText(@"Install Virtual Audio Driver…")
                  action:@selector(installDriver:) enabled:!_busy to:menu];
     }
-    NSMenuItem *exclusive = [self addAction:@"只播放 Apple Music" action:@selector(toggleExclusive:)
+    NSMenuItem *exclusive = [self addAction:MRText(@"Play Apple Music Only") action:@selector(toggleExclusive:)
                                    enabled:!_busy to:menu];
     exclusive.state = _exclusive ? NSControlStateValueOn : NSControlStateValueOff;
 
-    NSMenuItem *output = [[NSMenuItem alloc] initWithTitle:@"输出设备" action:nil keyEquivalent:@""];
-    NSMenu *outputs = [[NSMenu alloc] initWithTitle:@"输出设备"];
+    NSMenuItem *output = [[NSMenuItem alloc] initWithTitle:MRText(@"Output Device") action:nil keyEquivalent:@""];
+    NSMenu *outputs = [[NSMenu alloc] initWithTitle:MRText(@"Output Device")];
     outputs.autoenablesItems = NO;
-    NSMenuItem *automatic = [self addAction:@"自动（跟随耳机插拔）" action:@selector(selectOutput:) enabled:!_busy to:outputs];
+    NSMenuItem *automatic = [self addAction:MRText(@"Automatic (Follow Headphone Connections)") action:@selector(selectOutput:) enabled:!_busy to:outputs];
     automatic.state = _selectedUID ? NSControlStateValueOff : NSControlStateValueOn;
     for (NSDictionary *device in devices) {
         NSMenuItem *choice = [self addAction:device[@"name"] action:@selector(selectOutput:) enabled:!_busy to:outputs];
@@ -141,10 +142,10 @@ static NSDictionary *OutputForUID(NSArray<NSDictionary *> *outputs, NSString *ui
     }
     output.submenu = outputs;
     [menu addItem:output];
-    NSMenuItem *display = [[NSMenuItem alloc] initWithTitle:@"菜单栏显示" action:nil keyEquivalent:@""];
-    NSMenu *displayOptions = [[NSMenu alloc] initWithTitle:@"菜单栏显示"];
+    NSMenuItem *display = [[NSMenuItem alloc] initWithTitle:MRText(@"Menu Bar Display") action:nil keyEquivalent:@""];
+    NSMenu *displayOptions = [[NSMenu alloc] initWithTitle:MRText(@"Menu Bar Display")];
     displayOptions.autoenablesItems = NO;
-    NSArray<NSString *> *titles = @[@"仅显示图标", @"显示采样率", @"显示 PCM 码率", @"同时显示采样率与码率"];
+    NSArray<NSString *> *titles = @[MRText(@"Icon Only"), MRText(@"Show Sample Rate"), MRText(@"Show PCM Bitrate"), MRText(@"Show Sample Rate and Bitrate")];
     for (NSUInteger index = 0; index < titles.count; index++) {
         NSMenuItem *choice = [self addAction:titles[index] action:@selector(selectDisplay:) enabled:YES to:displayOptions];
         choice.tag = (NSInteger)index;
@@ -152,11 +153,25 @@ static NSDictionary *OutputForUID(NSArray<NSDictionary *> *outputs, NSString *ui
     }
     display.submenu = displayOptions;
     [menu addItem:display];
+
+    NSMenuItem *language = [[NSMenuItem alloc] initWithTitle:MRText(@"Language") action:nil keyEquivalent:@""];
+    NSMenu *languages = [[NSMenu alloc] initWithTitle:language.title];
+    languages.autoenablesItems = NO;
+    NSString *selectedLanguage = MRLanguage();
+    NSArray<NSString *> *languageNames = @[@"English", @"简体中文"];
+    NSArray<NSString *> *languageCodes = @[@"en", @"zh-Hans"];
+    for (NSUInteger index = 0; index < languageNames.count; index++) {
+        NSMenuItem *choice = [self addAction:languageNames[index] action:@selector(selectLanguage:) enabled:!_busy to:languages];
+        choice.representedObject = languageCodes[index];
+        choice.state = [selectedLanguage isEqualToString:choice.representedObject] ? NSControlStateValueOn : NSControlStateValueOff;
+    }
+    language.submenu = languages;
+    [menu addItem:language];
     [menu addItem:NSMenuItem.separatorItem];
-    [self addAction:@"打开音频 MIDI 设置" action:@selector(openMIDI:) enabled:YES to:menu];
-    if (_error) [self addAction:@"打开系统音频录制权限" action:@selector(openAudioPermission:) enabled:YES to:menu];
-    if (driver) [self addAction:@"移除虚拟音频驱动…" action:@selector(removeDriver:) enabled:!_active && !_busy to:menu];
-    [self addAction:@"退出 MusicRoute" action:@selector(quit:) enabled:!_busy to:menu].keyEquivalent = @"q";
+    [self addAction:MRText(@"Open Audio MIDI Setup") action:@selector(openMIDI:) enabled:YES to:menu];
+    if (_error) [self addAction:MRText(@"Open System Audio Recording Permissions") action:@selector(openAudioPermission:) enabled:YES to:menu];
+    if (driver) [self addAction:MRText(@"Remove Virtual Audio Driver…") action:@selector(removeDriver:) enabled:!_active && !_busy to:menu];
+    [self addAction:MRText(@"Quit MusicRoute") action:@selector(quit:) enabled:!_busy to:menu].keyEquivalent = @"q";
 }
 
 - (void)openMIDI:(id)sender {
@@ -172,6 +187,11 @@ static NSDictionary *OutputForUID(NSArray<NSDictionary *> *outputs, NSString *ui
 - (void)selectDisplay:(NSMenuItem *)sender {
     _displayMode = sender.tag;
     [NSUserDefaults.standardUserDefaults setInteger:_displayMode forKey:@"displayMode"];
+    [self updateIndicator];
+}
+
+- (void)selectLanguage:(NSMenuItem *)sender {
+    MRSetLanguage(sender.representedObject);
     [self updateIndicator];
 }
 
@@ -333,6 +353,9 @@ static NSDictionary *OutputForUID(NSArray<NSDictionary *> *outputs, NSString *ui
     if (_busy || _active) return;
     _busy = YES;
     _error = nil;
+    NSString *authorizationPrompt = [operation isEqualToString:@"remove"] ?
+        MRText(@"MusicRoute needs administrator permission to remove its virtual audio driver. Audio will briefly stop.") :
+        MRText(@"MusicRoute needs administrator permission to install its virtual audio driver. Audio will briefly stop.");
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSBundle *bundle = NSBundle.mainBundle;
         NSString *temporary = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
@@ -349,7 +372,7 @@ static NSDictionary *OutputForUID(NSArray<NSDictionary *> *outputs, NSString *ui
             NSTask *task = [NSTask new];
             task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/osascript"];
             task.arguments = @[[bundle pathForResource:@"authorize-driver" ofType:@"applescript"],
-                script, operation, stagedApp, [bundle objectForInfoDictionaryKey:@"MusicRouteSigningTeam"]];
+                script, operation, stagedApp, [bundle objectForInfoDictionaryKey:@"MusicRouteSigningTeam"], authorizationPrompt];
             NSPipe *errors = [NSPipe pipe];
             task.standardError = errors;
             if ([task launchAndReturnError:&error]) {
@@ -357,7 +380,7 @@ static NSDictionary *OutputForUID(NSArray<NSDictionary *> *outputs, NSString *ui
                 [task waitUntilExit];
                 if (task.terminationStatus != EXIT_SUCCESS) {
                     message = [[NSString alloc] initWithData:result encoding:NSUTF8StringEncoding];
-                    if (!message.length) message = @"虚拟音频驱动操作未完成。";
+                    if (!message.length) message = MRText(@"The virtual audio driver operation did not complete.");
                 }
             } else {
                 message = error.localizedDescription;

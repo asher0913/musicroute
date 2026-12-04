@@ -92,7 +92,7 @@ double MRParseMusicRate(NSString *message, MRRateEvidence *evidence) {
     _transition = NSProcessInfo.processInfo.systemUptime;
     _hasAnchor = YES;
     _strongest = MRRateEvidenceNone;
-    if (self.onStatus) self.onStatus(@"正在识别当前曲目的采样率…");
+    if (self.onStatus) self.onStatus(@"Detecting the current track’s sample rate…");
     [self scheduleEvaluation];
 }
 
@@ -154,7 +154,7 @@ double MRParseMusicRate(NSString *message, MRRateEvidence *evidence) {
 - (void)consumeData:(NSData *)data from:(NSFileHandle *)file {
     if (file != _handle) return;
     if (!data.length) {
-        if (self.onStatus) self.onStatus(@"Apple Music 日志监视已停止。");
+        if (self.onStatus) self.onStatus(@"Apple Music log monitoring stopped.");
         return;
     }
     [_pending appendData:data];
@@ -202,7 +202,7 @@ double MRParseMusicRate(NSString *message, MRRateEvidence *evidence) {
     };
     if (![_process launchAndReturnError:NULL]) {
         [self stop];
-        if (self.onStatus) self.onStatus(@"无法读取 Apple Music 的日志。");
+        if (self.onStatus) self.onStatus(@"Could not read Apple Music logs.");
     }
 }
 

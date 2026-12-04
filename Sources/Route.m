@@ -1,3 +1,4 @@
+#import "Localization.h"
 #import "Route.h"
 #import <CoreAudio/CATapDescription.h>
 #import <CoreAudio/AudioHardwareTapping.h>
@@ -145,7 +146,7 @@ BOOL MRSetSampleRate(AudioDeviceID device, double rate, NSString **message) {
             [NSThread sleepForTimeInterval:0.01];
         }
     }
-    if (message) *message = [NSString stringWithFormat:@"输出设备未确认 %.1f kHz（%d）。", rate / 1000, (int)status];
+    if (message) *message = [NSString stringWithFormat:MRText(@"The output device did not confirm %.1f kHz (%d)."), rate / 1000, (int)status];
     return NO;
 }
 
@@ -482,7 +483,7 @@ static BOOL ReadFormat(AudioObjectID stream, AudioStreamBasicDescription *format
     _saved[@"rates"] = _oldRates;
     _saved[@"written"] = _writtenRates;
     if ([_saved writeToFile:StatePath() atomically:YES]) return YES;
-    if (message) *message = @"无法保存原音频输出，已停止切换。";
+    if (message) *message = MRText(@"Could not save the original audio output. Switching stopped.");
     return NO;
 }
 
@@ -496,14 +497,14 @@ static BOOL ReadFormat(AudioObjectID stream, AudioStreamBasicDescription *format
     NSError *error;
     if ([_watchdog launchAndReturnError:&error]) return YES;
     _watchdog = nil;
-    if (message) *message = @"无法启动音频输出恢复程序。";
+    if (message) *message = MRText(@"Could not start the audio output recovery process.");
     return NO;
 }
 
 - (BOOL)showSink:(AudioDeviceID)sink message:(NSString **)message {
     OSStatus status = WriteLease(sink, YES);
     if (status != noErr) {
-        if (message) *message = [NSString stringWithFormat:@"无法启用 MusicRoute 输出（%d）。", (int)status];
+        if (message) *message = [NSString stringWithFormat:MRText(@"Could not enable the MusicRoute output (%d)."), (int)status];
         return NO;
     }
     _leasedSink = sink;
@@ -516,7 +517,7 @@ static BOOL ReadFormat(AudioObjectID stream, AudioStreamBasicDescription *format
         if (SinkVisible(sink)) return YES;
         [NSThread sleepForTimeInterval:0.01];
     }
-    if (message) *message = @"macOS 未显示 MusicRoute 输出。请重新启动音频驱动后再试。";
+    if (message) *message = MRText(@"macOS did not show the MusicRoute output. Restart the audio driver and try again.");
     return NO;
 }
 
@@ -620,7 +621,7 @@ static BOOL ReadFormat(AudioObjectID stream, AudioStreamBasicDescription *format
     status = kAudioHardwareNotRunningError;
 failed:
     if (message) {
-        *message = [NSString stringWithFormat:@"无法启动音频通道（%d）。请检查系统音频录制权限和输出设备。", (int)status];
+        *message = [NSString stringWithFormat:MRText(@"Could not start audio forwarding (%d). Check system audio recording permissions and the output device."), (int)status];
     }
     [self closeBridge];
     return NO;
@@ -629,13 +630,13 @@ failed:
 - (BOOL)startWithOutput:(NSString *)uid exclusive:(BOOL)exclusive sampleRate:(double)sampleRate message:(NSString **)message {
     if (self.active) return YES;
     AudioDeviceID sink = MRDeviceForUID(MRSinkUID);
-    if (!sink) { if (message) *message = @"请先安装 MusicRoute 音频驱动。"; return NO; }
+    if (!sink) { if (message) *message = MRText(@"Install the MusicRoute audio driver first."); return NO; }
     if (!MRDriverSupportsVisibility()) {
-        if (message) *message = @"请先更新 MusicRoute 音频驱动。";
+        if (message) *message = MRText(@"Update the MusicRoute audio driver first.");
         return NO;
     }
     _lock = OpenRouteLock();
-    if (_lock < 0) { if (message) *message = @"MusicRoute 已在另一个进程中运行。"; return NO; }
+    if (_lock < 0) { if (message) *message = MRText(@"MusicRoute is already running in another process."); return NO; }
     RestoreRoute();
     NSString *previous = MRDefaultUID(defaults[0]);
     NSString *system = MRDefaultUID(defaults[1]);
@@ -645,7 +646,7 @@ failed:
     if (!uid.length) uid = previous;
     if (![MROutputs() filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"uid == %@", uid ?: @""]].count)
         uid = MROutputs().firstObject[@"uid"];
-    if (!uid.length) { if (message) *message = @"找不到可用的有线耳机、扬声器或 USB 输出。"; [self stop]; return NO; }
+    if (!uid.length) { if (message) *message = MRText(@"No wired headphones, speakers, or USB output are available."); [self stop]; return NO; }
     if (![self saveRoute:message] || ![self startWatchdog:message] ||
         ![self showSink:sink message:message] ||
         ![self changeOutput:uid exclusive:exclusive sampleRate:sampleRate message:message]) {
@@ -653,7 +654,7 @@ failed:
         return NO;
     }
     if (!SetDefault(defaults[1], sink) || !SetDefault(defaults[0], sink)) {
-        if (message) *message = @"macOS 未把系统声音切到虚拟驱动。";
+        if (message) *message = MRText(@"macOS did not switch system audio to the virtual driver.");
         [self stop];
         return NO;
     }
@@ -666,7 +667,7 @@ failed:
     AudioDeviceID sink = MRDeviceForUID(MRSinkUID);
     double rate = SelectRate(physical, sampleRate);
     if (!physical || !sink || !rate) {
-        if (message) *message = @"输出设备没有可用的采样率。";
+        if (message) *message = MRText(@"The output device has no available sample rates.");
         return NO;
     }
     if (_started && [self.outputUID isEqualToString:uid] && self.actualRate == rate && self.exclusive == exclusive &&

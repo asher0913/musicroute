@@ -105,6 +105,7 @@ static NSDictionary *OutputForUID(NSArray<NSDictionary *> *outputs, NSString *ui
 - (void)menuNeedsUpdate:(NSMenu *)menu {
     [menu removeAllItems];
     BOOL driver = MRDeviceForUID(MRSinkUID) != kAudioObjectUnknown;
+    BOOL currentDriver = driver && MRDriverSupportsVisibility();
     NSArray<NSDictionary *> *devices = MROutputs();
     [self addText:@"MusicRoute" to:menu];
     if (_busy) [self addText:@"正在配置音频…" to:menu];
@@ -117,11 +118,12 @@ static NSDictionary *OutputForUID(NSArray<NSDictionary *> *outputs, NSString *ui
         if (_detail) [self addText:_detail to:menu];
     }
     [menu addItem:NSMenuItem.separatorItem];
-    if (driver) {
+    if (currentDriver) {
         [self addAction:_active ? @"停止并恢复正常声音" : @"开始 Apple Music 转发"
                  action:@selector(toggleRoute:) enabled:!_busy && (devices.count || _active) to:menu];
     } else {
-        [self addAction:@"安装虚拟音频驱动…" action:@selector(installDriver:) enabled:!_busy to:menu];
+        [self addAction:driver ? @"更新虚拟音频驱动…" : @"安装虚拟音频驱动…"
+                 action:@selector(installDriver:) enabled:!_busy to:menu];
     }
     NSMenuItem *exclusive = [self addAction:@"只播放 Apple Music" action:@selector(toggleExclusive:)
                                    enabled:!_busy to:menu];

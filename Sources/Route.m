@@ -16,6 +16,7 @@ static const AudioObjectPropertySelector defaults[] = {
 };
 static NSString *const rememberedOutputs[] = {@"lastNormalOutputUID", @"lastNormalSystemOutputUID"};
 static const double rates[] = {44100, 48000, 88200, 96000, 176400, 192000};
+static const AudioObjectPropertySelector leaseProperty = 'mrls';
 
 static AudioObjectPropertyAddress Property(AudioObjectPropertySelector selector, AudioObjectPropertyScope scope) {
     return (AudioObjectPropertyAddress){selector, scope, kAudioObjectPropertyElementMain};
@@ -64,6 +65,26 @@ AudioDeviceID MRDeviceForUID(NSString *uid) {
     if (AudioObjectGetPropertyData(systemObject, &address, sizeof(qualifier), &qualifier, &size, &device) != noErr)
         return kAudioObjectUnknown;
     return device;
+}
+
+BOOL MRDriverSupportsVisibility(void) {
+    AudioDeviceID sink = MRDeviceForUID(MRSinkUID);
+    AudioObjectPropertyAddress address = Property(leaseProperty, kAudioObjectPropertyScopeGlobal);
+    return sink && AudioObjectHasProperty(sink, &address);
+}
+
+static BOOL SinkVisible(AudioDeviceID sink) {
+    UInt32 hidden = 1, alive = 0, size = sizeof(hidden);
+    if (!sink || ReadProperty(sink, kAudioDevicePropertyIsHidden, kAudioObjectPropertyScopeGlobal, &hidden, &size) != noErr)
+        return NO;
+    size = sizeof(alive);
+    return !hidden && ReadProperty(sink, kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal, &alive, &size) == noErr && alive;
+}
+
+static OSStatus WriteLease(AudioDeviceID sink, BOOL claim) {
+    AudioObjectPropertyAddress address = Property(leaseProperty, kAudioObjectPropertyScopeGlobal);
+    CFPropertyListRef value = claim ? kCFBooleanTrue : kCFBooleanFalse;
+    return AudioObjectSetPropertyData(sink, &address, 0, NULL, sizeof(value), &value);
 }
 
 static BOOL SetDefault(AudioObjectPropertySelector selector, AudioDeviceID device) {
@@ -380,6 +401,9 @@ static BOOL ReadFormat(AudioObjectID stream, AudioStreamBasicDescription *format
     NSMutableDictionary *_oldRates;
     NSMutableDictionary *_writtenRates;
     NSTask *_watchdog;
+    dispatch_queue_t _leaseQueue;
+    dispatch_source_t _leaseTimer;
+    AudioDeviceID _leasedSink;
     NSString *_volumeUID;
     float _virtualVolume;
     UInt32 _virtualMute;
@@ -389,7 +413,10 @@ static BOOL ReadFormat(AudioObjectID stream, AudioStreamBasicDescription *format
 }
 
 - (instancetype)init {
-    if ((self = [super init])) _lock = -1;
+    if ((self = [super init])) {
+        _lock = -1;
+        _leaseQueue = dispatch_queue_create("dev.asher0913.MusicRoute.Lease", DISPATCH_QUEUE_SERIAL);
+    }
     return self;
 }
 
@@ -471,6 +498,35 @@ static BOOL ReadFormat(AudioObjectID stream, AudioStreamBasicDescription *format
     _watchdog = nil;
     if (message) *message = @"无法启动音频输出恢复程序。";
     return NO;
+}
+
+- (BOOL)showSink:(AudioDeviceID)sink message:(NSString **)message {
+    OSStatus status = WriteLease(sink, YES);
+    if (status != noErr) {
+        if (message) *message = [NSString stringWithFormat:@"无法启用 MusicRoute 输出（%d）。", (int)status];
+        return NO;
+    }
+    _leasedSink = sink;
+    _leaseTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, _leaseQueue);
+    dispatch_source_set_timer(_leaseTimer, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), NSEC_PER_SEC, 50 * NSEC_PER_MSEC);
+    dispatch_source_set_event_handler(_leaseTimer, ^{ WriteLease(sink, YES); });
+    dispatch_resume(_leaseTimer);
+
+    for (int attempt = 0; attempt < 100; attempt++) {
+        if (SinkVisible(sink)) return YES;
+        [NSThread sleepForTimeInterval:0.01];
+    }
+    if (message) *message = @"macOS 未显示 MusicRoute 输出。请重新启动音频驱动后再试。";
+    return NO;
+}
+
+- (void)hideSink {
+    AudioDeviceID sink = _leasedSink;
+    if (!sink) return;
+    dispatch_source_cancel(_leaseTimer);
+    _leaseTimer = nil;
+    dispatch_sync(_leaseQueue, ^{ WriteLease(sink, NO); });
+    _leasedSink = kAudioObjectUnknown;
 }
 
 - (BOOL)makeBridge:(AudioDeviceID)physical rate:(double)rate exclusive:(BOOL)exclusive message:(NSString **)message {
@@ -574,6 +630,10 @@ failed:
     if (self.active) return YES;
     AudioDeviceID sink = MRDeviceForUID(MRSinkUID);
     if (!sink) { if (message) *message = @"请先安装 MusicRoute 音频驱动。"; return NO; }
+    if (!MRDriverSupportsVisibility()) {
+        if (message) *message = @"请先更新 MusicRoute 音频驱动。";
+        return NO;
+    }
     _lock = OpenRouteLock();
     if (_lock < 0) { if (message) *message = @"MusicRoute 已在另一个进程中运行。"; return NO; }
     RestoreRoute();
@@ -587,6 +647,7 @@ failed:
         uid = MROutputs().firstObject[@"uid"];
     if (!uid.length) { if (message) *message = @"找不到可用的有线耳机、扬声器或 USB 输出。"; [self stop]; return NO; }
     if (![self saveRoute:message] || ![self startWatchdog:message] ||
+        ![self showSink:sink message:message] ||
         ![self changeOutput:uid exclusive:exclusive sampleRate:sampleRate message:message]) {
         [self stop];
         return NO;
@@ -660,6 +721,7 @@ failed:
     [self closeBridge];
     if (_lock >= 0) {
         RestoreRoute();
+        [self hideSink];
         close(_lock);
         _lock = -1;
     }

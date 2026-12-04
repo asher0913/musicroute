@@ -9,6 +9,7 @@ extern NSString *const MRBundleID;
 NSArray<NSDictionary *> *MROutputs(void);
 NSString * _Nullable MRDefaultUID(AudioObjectPropertySelector selector);
 AudioDeviceID MRDeviceForUID(NSString * _Nullable uid);
+BOOL MRDriverSupportsVisibility(void);
 double MRDeviceRate(AudioDeviceID device);
 double MRDevicePCMBitrate(AudioDeviceID device);
 BOOL MRSetSampleRate(AudioDeviceID device, double rate, NSString * _Nullable * _Nullable message);

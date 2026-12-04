@@ -11,15 +11,15 @@
 	<key>CFBundlePackageType</key>
 	<string>BNDL</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>2</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.1</string>
+	<string>0.1.2</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>15.4</string>
 	<key>CFPlugInFactories</key>
 	<dict>
 		<key>C056A070-166A-4FE7-9BDE-C9856614624D</key>
-		<string>NullAudio_Create</string>
+		<string>MusicRouteOutput_Create</string>
 	</dict>
 	<key>CFPlugInTypes</key>
 	<dict>

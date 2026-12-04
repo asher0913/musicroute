@@ -1,0 +1,3 @@
+# Preserve the formatting of the Apple driver sample and its license.
+Driver/NullAudio.c whitespace=-blank-at-eol
+Driver/LICENSE.txt whitespace=-blank-at-eof

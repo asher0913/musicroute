@@ -1,0 +1,386 @@
+#import "App.h"
+#import "RateMonitor.h"
+#import "Route.h"
+#import <os/log.h>
+
+static NSString *RateLabel(double value) {
+    if (!value) return @"—";
+    return [NSString stringWithFormat:@"%g kHz", value / 1000.0];
+}
+
+static NSString *BitrateLabel(double value) {
+    return value > 0 ? [NSString stringWithFormat:@"%g kb/s", value / 1000.0] : @"—";
+}
+
+static NSDictionary *OutputForUID(NSArray<NSDictionary *> *outputs, NSString *uid) {
+    for (NSDictionary *output in outputs) if ([output[@"uid"] isEqualToString:uid]) return output;
+    return nil;
+}
+
+@implementation MRApp {
+    NSStatusItem *_item;
+    MRRoute *_route;
+    MRRateMonitor *_monitor;
+    dispatch_queue_t _audio;
+    NSTimer *_healthTimer;
+    NSString *_selectedUID;
+    NSString *_usedUID;
+    NSString *_detail;
+    NSString *_error;
+    NSArray<NSDictionary *> *_lastDevices;
+    double _sourceRate;
+    double _actualRate;
+    double _bitrate;
+    NSInteger _displayMode;
+    BOOL _exclusive;
+    BOOL _active;
+    BOOL _busy;
+    BOOL _quitting;
+}
+
+- (void)applicationDidFinishLaunching:(NSNotification *)notification {
+    (void)notification;
+    _route = [MRRoute new];
+    _monitor = [MRRateMonitor new];
+    _audio = dispatch_queue_create("dev.asher0913.MusicRoute.Audio", DISPATCH_QUEUE_SERIAL);
+    NSUserDefaults *preferences = NSUserDefaults.standardUserDefaults;
+    [preferences registerDefaults:@{@"exclusive": @YES, @"displayMode": @3}];
+    _exclusive = [preferences boolForKey:@"exclusive"];
+    _selectedUID = [preferences stringForKey:@"outputUID"];
+    _displayMode = [preferences integerForKey:@"displayMode"];
+
+    _item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:@"MusicRoute"];
+    menu.delegate = self;
+    menu.autoenablesItems = NO;
+    _item.menu = menu;
+    [self updateIndicator];
+    dispatch_async(_audio, ^{ MRRecoverRoute(); });
+
+    __weak typeof(self) weakSelf = self;
+    _monitor.onRate = ^(double rate, MRRateEvidence evidence) {
+        (void)evidence;
+        [weakSelf recognizedRate:rate];
+    };
+    _monitor.onStatus = ^(NSString *status) { [weakSelf updateDetail:status]; };
+    _healthTimer = [NSTimer scheduledTimerWithTimeInterval:0.55 repeats:YES block:^(NSTimer *timer) {
+        (void)timer;
+        [weakSelf checkRoute];
+    }];
+}
+
+- (void)updateDetail:(NSString *)status {
+    _detail = status;
+    [self updateIndicator];
+}
+
+- (void)updateIndicator {
+    NSStatusBarButton *button = _item.button;
+    button.image = [NSImage imageWithSystemSymbolName:_active ? @"waveform.circle.fill" : @"waveform.circle"
+                             accessibilityDescription:@"MusicRoute"];
+    button.imagePosition = NSImageLeading;
+    NSMutableArray<NSString *> *labels = [NSMutableArray array];
+    if (_active && _actualRate && (_displayMode == 1 || _displayMode == 3)) [labels addObject:RateLabel(_actualRate)];
+    if (_active && _bitrate && (_displayMode == 2 || _displayMode == 3)) [labels addObject:BitrateLabel(_bitrate)];
+    button.title = labels.count ? [@" " stringByAppendingString:[labels componentsJoinedByString:@" · "]] : @"";
+    button.toolTip = _error ?: (_active ? [NSString stringWithFormat:@"MusicRoute · Apple Music %@ · 输出 %@ · PCM %@",
+                                         RateLabel(_sourceRate), RateLabel(_actualRate), BitrateLabel(_bitrate)] : @"MusicRoute");
+    button.accessibilityLabel = @"MusicRoute";
+}
+
+- (void)addText:(NSString *)title to:(NSMenu *)menu {
+    NSMenuItem *row = [[NSMenuItem alloc] initWithTitle:title action:nil keyEquivalent:@""];
+    row.enabled = NO;
+    [menu addItem:row];
+}
+
+- (NSMenuItem *)addAction:(NSString *)title action:(SEL)action enabled:(BOOL)enabled to:(NSMenu *)menu {
+    NSMenuItem *row = [[NSMenuItem alloc] initWithTitle:title action:action keyEquivalent:@""];
+    row.target = self;
+    row.enabled = enabled;
+    [menu addItem:row];
+    return row;
+}
+
+- (void)menuNeedsUpdate:(NSMenu *)menu {
+    [menu removeAllItems];
+    BOOL driver = MRDeviceForUID(MRSinkUID) != kAudioObjectUnknown;
+    NSArray<NSDictionary *> *devices = MROutputs();
+    [self addText:@"MusicRoute" to:menu];
+    if (_busy) [self addText:@"正在配置音频…" to:menu];
+    if (_error) [self addText:_error to:menu];
+    if (_active) {
+        NSString *name = OutputForUID(devices, _usedUID)[@"name"] ?: _usedUID;
+        [self addText:[NSString stringWithFormat:@"Apple Music：%@", _sourceRate ? RateLabel(_sourceRate) : @"等待采样率"] to:menu];
+        [self addText:[NSString stringWithFormat:@"实际输出：%@ · %@", name ?: @"—", RateLabel(_actualRate)] to:menu];
+        [self addText:[NSString stringWithFormat:@"PCM 码率：%@", BitrateLabel(_bitrate)] to:menu];
+        if (_detail) [self addText:_detail to:menu];
+    }
+    [menu addItem:NSMenuItem.separatorItem];
+    if (driver) {
+        [self addAction:_active ? @"停止并恢复正常声音" : @"开始 Apple Music 转发"
+                 action:@selector(toggleRoute:) enabled:!_busy && (devices.count || _active) to:menu];
+    } else {
+        [self addAction:@"安装虚拟音频驱动…" action:@selector(installDriver:) enabled:!_busy to:menu];
+    }
+    NSMenuItem *exclusive = [self addAction:@"只播放 Apple Music" action:@selector(toggleExclusive:)
+                                   enabled:!_busy to:menu];
+    exclusive.state = _exclusive ? NSControlStateValueOn : NSControlStateValueOff;
+
+    NSMenuItem *output = [[NSMenuItem alloc] initWithTitle:@"输出设备" action:nil keyEquivalent:@""];
+    NSMenu *outputs = [[NSMenu alloc] initWithTitle:@"输出设备"];
+    outputs.autoenablesItems = NO;
+    NSMenuItem *automatic = [self addAction:@"自动（跟随耳机插拔）" action:@selector(selectOutput:) enabled:!_busy to:outputs];
+    automatic.state = _selectedUID ? NSControlStateValueOff : NSControlStateValueOn;
+    for (NSDictionary *device in devices) {
+        NSMenuItem *choice = [self addAction:device[@"name"] action:@selector(selectOutput:) enabled:!_busy to:outputs];
+        choice.representedObject = device[@"uid"];
+        choice.state = [_selectedUID isEqualToString:device[@"uid"]] ? NSControlStateValueOn : NSControlStateValueOff;
+    }
+    output.submenu = outputs;
+    [menu addItem:output];
+    NSMenuItem *display = [[NSMenuItem alloc] initWithTitle:@"菜单栏显示" action:nil keyEquivalent:@""];
+    NSMenu *displayOptions = [[NSMenu alloc] initWithTitle:@"菜单栏显示"];
+    displayOptions.autoenablesItems = NO;
+    NSArray<NSString *> *titles = @[@"仅显示图标", @"显示采样率", @"显示 PCM 码率", @"同时显示采样率与码率"];
+    for (NSUInteger index = 0; index < titles.count; index++) {
+        NSMenuItem *choice = [self addAction:titles[index] action:@selector(selectDisplay:) enabled:YES to:displayOptions];
+        choice.tag = (NSInteger)index;
+        choice.state = choice.tag == _displayMode ? NSControlStateValueOn : NSControlStateValueOff;
+    }
+    display.submenu = displayOptions;
+    [menu addItem:display];
+    [menu addItem:NSMenuItem.separatorItem];
+    [self addAction:@"打开音频 MIDI 设置" action:@selector(openMIDI:) enabled:YES to:menu];
+    if (_error) [self addAction:@"打开系统音频录制权限" action:@selector(openAudioPermission:) enabled:YES to:menu];
+    if (driver) [self addAction:@"移除虚拟音频驱动…" action:@selector(removeDriver:) enabled:!_active && !_busy to:menu];
+    [self addAction:@"退出 MusicRoute" action:@selector(quit:) enabled:!_busy to:menu].keyEquivalent = @"q";
+}
+
+- (void)openMIDI:(id)sender {
+    (void)sender;
+    [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:@"/System/Applications/Utilities/Audio MIDI Setup.app"]];
+}
+
+- (void)openAudioPermission:(id)sender {
+    (void)sender;
+    [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"]];
+}
+
+- (void)selectDisplay:(NSMenuItem *)sender {
+    _displayMode = sender.tag;
+    [NSUserDefaults.standardUserDefaults setInteger:_displayMode forKey:@"displayMode"];
+    [self updateIndicator];
+}
+
+- (void)toggleRoute:(id)sender {
+    (void)sender;
+    if (_active) { [self stopRoute]; return; }
+    if (_busy) return;
+    _sourceRate = 0;
+    _error = nil;
+    _detail = nil;
+    _busy = YES;
+    NSString *selected = _selectedUID;
+    BOOL exclusive = _exclusive;
+    _lastDevices = MROutputs();
+    [_monitor start];
+    dispatch_async(_audio, ^{
+        NSString *message = nil;
+        BOOL ok = [self->_route startWithOutput:selected exclusive:exclusive sampleRate:0 message:&message];
+        NSString *uid = self->_route.outputUID;
+        double rate = self->_route.actualRate;
+        double bitrate = MRDevicePCMBitrate(MRDeviceForUID(uid));
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self->_busy = NO;
+            self->_active = ok;
+            self->_actualRate = rate;
+            self->_bitrate = bitrate;
+            self->_usedUID = uid;
+            self->_error = message;
+            if (!ok) [self->_monitor stop];
+            [self updateIndicator];
+            if (ok && self->_sourceRate) [self recognizedRate:self->_sourceRate];
+        });
+    });
+}
+
+- (void)stopRoute {
+    if (_busy) return;
+    [_monitor stop];
+    _busy = YES;
+    dispatch_async(_audio, ^{
+        [self->_route stop];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self->_active = NO;
+            self->_busy = NO;
+            self->_actualRate = 0;
+            self->_bitrate = 0;
+            self->_sourceRate = 0;
+            self->_usedUID = nil;
+            self->_detail = nil;
+            self->_error = nil;
+            [self updateIndicator];
+        });
+    });
+}
+
+- (void)recognizedRate:(double)rate {
+    BOOL first = _sourceRate == 0;
+    _sourceRate = rate;
+    _detail = nil;
+    if (_active && !_busy && (first || _actualRate != rate)) [self reconfigure:_usedUID restart:NO];
+    [self updateIndicator];
+}
+
+- (void)toggleExclusive:(id)sender {
+    (void)sender;
+    _exclusive = !_exclusive;
+    [NSUserDefaults.standardUserDefaults setBool:_exclusive forKey:@"exclusive"];
+    if (_active) [self reconfigure:_usedUID restart:NO];
+}
+
+- (void)selectOutput:(NSMenuItem *)sender {
+    _selectedUID = sender.representedObject;
+    [NSUserDefaults.standardUserDefaults setObject:_selectedUID forKey:@"outputUID"];
+    if (_active && _selectedUID && ![_selectedUID isEqualToString:_usedUID]) [self reconfigure:_selectedUID restart:NO];
+}
+
+- (void)reconfigure:(NSString *)uid restart:(BOOL)restart {
+    if (_busy || !_active || !uid) return;
+    _busy = YES;
+    double requested = _sourceRate;
+    BOOL exclusive = _exclusive;
+    dispatch_async(_audio, ^{
+        NSString *message = nil;
+        if (restart) [self->_route stop];
+        BOOL ok = restart ? [self->_route startWithOutput:uid exclusive:exclusive sampleRate:requested message:&message] :
+                  [self->_route changeOutput:uid exclusive:exclusive sampleRate:requested message:&message];
+        if (!ok) [self->_route stop];
+        NSString *used = self->_route.outputUID;
+        double actual = self->_route.actualRate;
+        double bitrate = MRDevicePCMBitrate(MRDeviceForUID(used));
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self->_busy = NO;
+            self->_active = ok;
+            self->_usedUID = used;
+            self->_actualRate = actual;
+            self->_bitrate = bitrate;
+            self->_error = message;
+            if (!ok) [self->_monitor stop];
+            if (ok && self->_sourceRate != requested) [self reconfigure:used restart:NO];
+            [self updateIndicator];
+        });
+    });
+}
+
+- (void)checkRoute {
+    if (_busy || !_active) return;
+    NSString *current = MRDefaultUID(kAudioHardwarePropertyDefaultOutputDevice);
+    NSArray<NSDictionary *> *devices = MROutputs();
+    NSDictionary *actual = OutputForUID(devices, _usedUID);
+    NSDictionary *changed = OutputForUID(devices, current);
+
+    if (![current isEqualToString:MRSinkUID]) {
+        if (changed && !_selectedUID) {
+            [self reconfigure:current restart:YES];
+        } else {
+            [self stopRoute];
+        }
+        return;
+    }
+    if (!actual) {
+        NSString *fallback = devices.firstObject[@"uid"];
+        if (fallback) [self reconfigure:fallback restart:NO];
+        else [self stopRoute];
+        return;
+    }
+    if (_selectedUID && ![_selectedUID isEqualToString:_usedUID] && OutputForUID(devices, _selectedUID)) {
+        [self reconfigure:_selectedUID restart:NO];
+        return;
+    }
+
+    if (!_selectedUID) {
+        for (NSDictionary *device in devices) {
+            NSString *uid = device[@"uid"];
+            if (!OutputForUID(_lastDevices, uid) &&
+                ([uid hasPrefix:@"BuiltInHeadphone"] || [device[@"transport"] unsignedIntValue] == kAudioDeviceTransportTypeUSB)) {
+                _lastDevices = devices;
+                [self reconfigure:uid restart:NO];
+                return;
+            }
+        }
+    }
+    _lastDevices = devices;
+
+    double nativeRate = MRDeviceRate(MRDeviceForUID(_usedUID));
+    if (nativeRate > 0 && _actualRate && nativeRate != _actualRate) {
+        [self reconfigure:_usedUID restart:NO];
+        return;
+    }
+    double bitrate = MRDevicePCMBitrate(MRDeviceForUID(_usedUID));
+    if (bitrate != _bitrate) { _bitrate = bitrate; [self updateIndicator]; }
+    dispatch_async(_audio, ^{ [self->_route refreshMusicProcesses]; });
+}
+
+- (void)performDriverOperation:(NSString *)operation {
+    if (_busy || _active) return;
+    _busy = YES;
+    _error = nil;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSBundle *bundle = NSBundle.mainBundle;
+        NSString *temporary = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+        NSString *stagedApp = [temporary stringByAppendingPathComponent:@"MusicRoute.app"];
+        NSString *script = [temporary stringByAppendingPathComponent:@"change-driver.sh"];
+        NSFileManager *files = NSFileManager.defaultManager;
+        NSError *error = nil;
+        BOOL staged = [files createDirectoryAtPath:temporary withIntermediateDirectories:NO
+            attributes:@{NSFilePosixPermissions:@0700} error:&error] &&
+            [files copyItemAtPath:bundle.bundlePath toPath:stagedApp error:&error] &&
+            [files copyItemAtPath:[bundle pathForResource:@"change-driver" ofType:@"sh"] toPath:script error:&error];
+        NSString *message = error.localizedDescription;
+        if (staged) {
+            NSTask *task = [NSTask new];
+            task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/osascript"];
+            task.arguments = @[[bundle pathForResource:@"authorize-driver" ofType:@"applescript"],
+                script, operation, stagedApp, [bundle objectForInfoDictionaryKey:@"MusicRouteSigningTeam"]];
+            NSPipe *errors = [NSPipe pipe];
+            task.standardError = errors;
+            if ([task launchAndReturnError:&error]) {
+                NSData *result = errors.fileHandleForReading.readDataToEndOfFile;
+                [task waitUntilExit];
+                if (task.terminationStatus != EXIT_SUCCESS) {
+                    message = [[NSString alloc] initWithData:result encoding:NSUTF8StringEncoding];
+                    if (!message.length) message = @"虚拟音频驱动操作未完成。";
+                }
+            } else {
+                message = error.localizedDescription;
+            }
+        }
+        [files removeItemAtPath:temporary error:NULL];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self->_busy = NO;
+            self->_error = message.length ? [message stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] : nil;
+            [self updateIndicator];
+        });
+    });
+}
+
+- (void)installDriver:(id)sender { (void)sender; [self performDriverOperation:@"install"]; }
+- (void)removeDriver:(id)sender { (void)sender; [self performDriverOperation:@"remove"]; }
+- (void)quit:(id)sender { (void)sender; [NSApp terminate:nil]; }
+
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+    (void)sender;
+    if (_quitting) return NSTerminateLater;
+    _quitting = YES;
+    [_healthTimer invalidate];
+    [_monitor stop];
+    dispatch_async(_audio, ^{
+        [self->_route stop];
+        dispatch_async(dispatch_get_main_queue(), ^{ [NSApp replyToApplicationShouldTerminate:YES]; });
+    });
+    return NSTerminateLater;
+}
+
+@end

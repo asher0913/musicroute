@@ -1,0 +1,643 @@
+#import "Route.h"
+#import <CoreAudio/CATapDescription.h>
+#import <CoreAudio/AudioHardwareTapping.h>
+#import <os/log.h>
+#include <math.h>
+#include <signal.h>
+#include <stdatomic.h>
+#include <sys/file.h>
+#include <unistd.h>
+
+NSString *const MRSinkUID = @"dev.asher0913.MusicRoute.sink";
+NSString *const MRBundleID = @"dev.asher0913.MusicRoute";
+static const AudioObjectID systemObject = kAudioObjectSystemObject;
+static const AudioObjectPropertySelector defaults[] = {
+    kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyDefaultSystemOutputDevice
+};
+static const double rates[] = {44100, 48000, 88200, 96000, 176400, 192000};
+
+static AudioObjectPropertyAddress Property(AudioObjectPropertySelector selector, AudioObjectPropertyScope scope) {
+    return (AudioObjectPropertyAddress){selector, scope, kAudioObjectPropertyElementMain};
+}
+
+static OSStatus ReadProperty(AudioObjectID object, AudioObjectPropertySelector selector, AudioObjectPropertyScope scope,
+                             void *value, UInt32 *size) {
+    AudioObjectPropertyAddress property = Property(selector, scope);
+    return AudioObjectGetPropertyData(object, &property, 0, NULL, size, value);
+}
+
+static NSData *ReadList(AudioObjectID object, AudioObjectPropertySelector selector, AudioObjectPropertyScope scope) {
+    AudioObjectPropertyAddress property = Property(selector, scope);
+    UInt32 size = 0;
+    if (AudioObjectGetPropertyDataSize(object, &property, 0, NULL, &size) != noErr || size == 0) return nil;
+    NSMutableData *data = [NSMutableData dataWithLength:size];
+    if (AudioObjectGetPropertyData(object, &property, 0, NULL, &size, data.mutableBytes) != noErr) return nil;
+    data.length = size;
+    return data;
+}
+
+static NSString *ReadString(AudioObjectID object, AudioObjectPropertySelector selector) {
+    CFStringRef text = NULL;
+    UInt32 size = sizeof(text);
+    if (ReadProperty(object, selector, kAudioObjectPropertyScopeGlobal, &text, &size) != noErr) return nil;
+    return CFBridgingRelease(text);
+}
+
+static AudioDeviceID DefaultDevice(AudioObjectPropertySelector selector) {
+    AudioDeviceID device = kAudioObjectUnknown;
+    UInt32 size = sizeof(device);
+    ReadProperty(systemObject, selector, kAudioObjectPropertyScopeGlobal, &device, &size);
+    return device;
+}
+
+NSString *MRDefaultUID(AudioObjectPropertySelector selector) {
+    return ReadString(DefaultDevice(selector), kAudioDevicePropertyDeviceUID);
+}
+
+AudioDeviceID MRDeviceForUID(NSString *uid) {
+    if (!uid.length) return kAudioObjectUnknown;
+    AudioObjectPropertyAddress address = Property(kAudioHardwarePropertyTranslateUIDToDevice, kAudioObjectPropertyScopeGlobal);
+    CFStringRef qualifier = (__bridge CFStringRef)uid;
+    AudioObjectID device = kAudioObjectUnknown;
+    UInt32 size = sizeof(device);
+    if (AudioObjectGetPropertyData(systemObject, &address, sizeof(qualifier), &qualifier, &size, &device) != noErr)
+        return kAudioObjectUnknown;
+    return device;
+}
+
+static BOOL SetDefault(AudioObjectPropertySelector selector, AudioDeviceID device) {
+    if (device == kAudioObjectUnknown) return NO;
+    AudioObjectPropertyAddress property = Property(selector, kAudioObjectPropertyScopeGlobal);
+    if (AudioObjectSetPropertyData(systemObject, &property, 0, NULL, sizeof(device), &device) != noErr) return NO;
+    for (int count = 0; count < 35; count++) {
+        if (DefaultDevice(selector) == device) return YES;
+        [NSThread sleepForTimeInterval:0.01];
+    }
+    return NO;
+}
+
+static BOOL ReadControl(AudioDeviceID device, AudioObjectPropertySelector selector, void *value) {
+    UInt32 size = 4;
+    return ReadProperty(device, selector, kAudioObjectPropertyScopeOutput, value, &size) == noErr;
+}
+
+static BOOL WriteControl(AudioDeviceID device, AudioObjectPropertySelector selector, const void *value) {
+    AudioObjectPropertyAddress address = Property(selector, kAudioObjectPropertyScopeOutput);
+    return AudioObjectSetPropertyData(device, &address, 0, NULL, 4, value) == noErr;
+}
+
+double MRDeviceRate(AudioDeviceID device) {
+    Float64 rate = 0;
+    UInt32 size = sizeof(rate);
+    ReadProperty(device, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, &rate, &size);
+    return rate;
+}
+
+double MRDevicePCMBitrate(AudioDeviceID device) {
+    NSData *outputs = ReadList(device, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeOutput);
+    const AudioStreamID *streams = outputs.bytes;
+    UInt32 stereo[2] = {1, 2}, size = sizeof(stereo);
+    ReadProperty(device, kAudioDevicePropertyPreferredChannelsForStereo, kAudioObjectPropertyScopeOutput, stereo, &size);
+    UInt32 nextChannel = 1, bitsPerFrame = 0;
+    for (NSUInteger index = 0; index < outputs.length / sizeof(*streams); index++) {
+        AudioStreamBasicDescription format = {0};
+        size = sizeof(format);
+        if (ReadProperty(streams[index], kAudioStreamPropertyPhysicalFormat, kAudioObjectPropertyScopeGlobal, &format, &size) != noErr)
+            continue;
+        UInt32 first = nextChannel;
+        nextChannel = first + format.mChannelsPerFrame;
+        if (format.mFormatID != kAudioFormatLinearPCM) continue;
+        if (stereo[0] >= first && stereo[0] < nextChannel) bitsPerFrame += format.mBitsPerChannel;
+        if (stereo[1] != stereo[0] && stereo[1] >= first && stereo[1] < nextChannel) bitsPerFrame += format.mBitsPerChannel;
+    }
+    return MRDeviceRate(device) * bitsPerFrame;
+}
+
+BOOL MRSetSampleRate(AudioDeviceID device, double rate, NSString **message) {
+    if (MRDeviceRate(device) == rate) return YES;
+    AudioObjectPropertyAddress address = Property(kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal);
+    OSStatus status = AudioObjectSetPropertyData(device, &address, 0, NULL, sizeof(rate), &rate);
+    if (status == noErr) {
+        for (int i = 0; i < 85; i++) {
+            if (MRDeviceRate(device) == rate) return YES;
+            [NSThread sleepForTimeInterval:0.01];
+        }
+    }
+    if (message) *message = [NSString stringWithFormat:@"输出设备未确认 %.1f kHz（%d）。", rate / 1000, (int)status];
+    return NO;
+}
+
+NSArray<NSDictionary *> *MROutputs(void) {
+    NSData *devices = ReadList(systemObject, kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal);
+    const AudioDeviceID *items = devices.bytes;
+    NSMutableArray *result = [NSMutableArray array];
+    for (NSUInteger i = 0; i < devices.length / sizeof(*items); i++) {
+        AudioDeviceID device = items[i];
+        UInt32 transport = 0, alive = 0, size = sizeof(transport);
+        ReadProperty(device, kAudioDevicePropertyTransportType, kAudioObjectPropertyScopeGlobal, &transport, &size);
+        size = sizeof(alive);
+        ReadProperty(device, kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal, &alive, &size);
+        if (!alive || (transport != kAudioDeviceTransportTypeBuiltIn && transport != kAudioDeviceTransportTypeUSB &&
+                       transport != kAudioDeviceTransportTypeThunderbolt && transport != kAudioDeviceTransportTypePCI)) continue;
+        if (!ReadList(device, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeOutput).length) continue;
+        NSString *uid = ReadString(device, kAudioDevicePropertyDeviceUID);
+        NSString *name = ReadString(device, kAudioObjectPropertyName);
+        if (uid && name) [result addObject:@{@"uid": uid, @"name": name, @"transport": @(transport)}];
+    }
+    return result;
+}
+
+static double SelectRate(AudioDeviceID device, double request) {
+    NSData *available = ReadList(device, kAudioDevicePropertyAvailableNominalSampleRates, kAudioObjectPropertyScopeGlobal);
+    const AudioValueRange *ranges = available.bytes;
+    if (request <= 0) request = MRDeviceRate(device);
+    if (request <= 0) request = 44100;
+    BOOL family44 = fmod(request, 44100) == 0;
+    double preferred = 0, closest = 0;
+    for (NSUInteger i = 0; i < sizeof(rates) / sizeof(rates[0]); i++) {
+        double rate = rates[i];
+        BOOL supported = NO;
+        for (NSUInteger j = 0; j < available.length / sizeof(*ranges); j++)
+            if (rate >= ranges[j].mMinimum && rate <= ranges[j].mMaximum) { supported = YES; break; }
+        if (!supported) continue;
+        if (!closest || fabs(rate - request) < fabs(closest - request)) closest = rate;
+        if ((fmod(rate, 44100) == 0) == family44 &&
+            (!preferred || fabs(rate - request) < fabs(preferred - request))) preferred = rate;
+    }
+    return preferred ?: closest;
+}
+
+static NSArray<NSNumber *> *ProcessObjects(NSString *bundle) {
+    NSData *data = ReadList(systemObject, kAudioHardwarePropertyProcessObjectList, kAudioObjectPropertyScopeGlobal);
+    const AudioObjectID *objects = data.bytes;
+    NSMutableArray *matches = [NSMutableArray array];
+    for (NSUInteger i = 0; i < data.length / sizeof(*objects); i++) {
+        NSString *identifier = ReadString(objects[i], kAudioProcessPropertyBundleID);
+        if ([identifier isEqualToString:bundle]) [matches addObject:@(objects[i])];
+    }
+    return [matches sortedArrayUsingSelector:@selector(compare:)];
+}
+
+static AudioObjectID OwnProcessObject(void) {
+    AudioObjectPropertyAddress address = Property(kAudioHardwarePropertyTranslatePIDToProcessObject, kAudioObjectPropertyScopeGlobal);
+    pid_t pid = getpid();
+    AudioObjectID process = kAudioObjectUnknown;
+    UInt32 size = sizeof(process);
+    AudioObjectGetPropertyData(systemObject, &address, sizeof(pid), &pid, &size, &process);
+    return process;
+}
+
+static NSString *StateDirectory(void) {
+    NSString *support = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
+    return [support stringByAppendingPathComponent:@"MusicRoute"];
+}
+
+static NSString *StatePath(void) { return [StateDirectory() stringByAppendingPathComponent:@"route.plist"]; }
+static BOOL EnsureStateDirectory(void) {
+    return [NSFileManager.defaultManager createDirectoryAtPath:StateDirectory() withIntermediateDirectories:YES
+        attributes:@{NSFilePosixPermissions:@0700} error:NULL];
+}
+
+static int OpenRouteLock(void) {
+    if (!EnsureStateDirectory()) return -1;
+    int fd = open([[StateDirectory() stringByAppendingPathComponent:@"route.lock"] fileSystemRepresentation],
+                  O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) != 0) { close(fd); return -1; }
+    return fd;
+}
+
+static void RestoreRoute(void) {
+    NSDictionary *backup = [NSDictionary dictionaryWithContentsOfFile:StatePath()];
+    if (!backup) return;
+    NSString *previous = backup[@"output"];
+    NSString *system = backup[@"system"];
+    NSArray *fallbacks = MROutputs();
+    AudioDeviceID defaultOutput = MRDeviceForUID(previous);
+    if (!defaultOutput) defaultOutput = MRDeviceForUID(fallbacks.firstObject[@"uid"]);
+    if ([MRDefaultUID(defaults[0]) isEqualToString:MRSinkUID]) SetDefault(defaults[0], defaultOutput);
+    if ([MRDefaultUID(defaults[1]) isEqualToString:MRSinkUID]) {
+        AudioDeviceID systemOutput = MRDeviceForUID(system);
+        SetDefault(defaults[1], systemOutput ?: defaultOutput);
+    }
+    NSDictionary *oldRates = backup[@"rates"];
+    NSDictionary *writtenRates = backup[@"written"];
+    for (NSString *uid in oldRates) {
+        AudioDeviceID device = MRDeviceForUID(uid);
+        double last = [writtenRates[uid] doubleValue];
+        if (device && last && MRDeviceRate(device) == last)
+            MRSetSampleRate(device, [oldRates[uid] doubleValue], NULL);
+    }
+    if (![MRDefaultUID(defaults[0]) isEqualToString:MRSinkUID] &&
+        ![MRDefaultUID(defaults[1]) isEqualToString:MRSinkUID])
+        [NSFileManager.defaultManager removeItemAtPath:StatePath() error:NULL];
+}
+
+void MRRecoverRoute(void) {
+    int fd = OpenRouteLock();
+    if (fd < 0) return;
+    RestoreRoute();
+    close(fd);
+}
+
+int MRWaitForRouteOwner(pid_t owner) {
+    if (owner <= 1) return 2;
+    while (kill(owner, 0) == 0 || errno == EPERM) {
+        if (![[NSFileManager defaultManager] fileExistsAtPath:StatePath()]) return 0;
+        [NSThread sleepForTimeInterval:0.15];
+    }
+    MRRecoverRoute();
+    return 0;
+}
+
+typedef struct {
+    UInt32 inputIndex;
+    UInt32 inputChannels;
+    UInt32 outputLeft;
+    UInt32 outputRight;
+    _Atomic(UInt64) writtenFrames;
+    _Atomic(UInt32) peak;
+    _Atomic(UInt64) callbacks;
+    _Atomic(float) gain;
+} Bridge;
+
+static UInt32 MinFrames(const AudioBuffer *buffer) {
+    if (!buffer->mData || !buffer->mNumberChannels) return 0;
+    return buffer->mDataByteSize / (sizeof(float) * buffer->mNumberChannels);
+}
+
+static OSStatus MonitorAudio(AudioDeviceID device, const AudioTimeStamp *now,
+                             const AudioBufferList *input, const AudioTimeStamp *inputTime,
+                             AudioBufferList *output, const AudioTimeStamp *outputTime, void *context) {
+    (void)device; (void)now; (void)inputTime; (void)outputTime;
+    Bridge *bridge = context;
+    atomic_fetch_add_explicit(&bridge->callbacks, 1, memory_order_relaxed);
+    if (!output) return noErr;
+    for (UInt32 stream = 0; stream < output->mNumberBuffers; stream++) {
+        AudioBuffer *buffer = &output->mBuffers[stream];
+        if (buffer->mData) memset(buffer->mData, 0, buffer->mDataByteSize);
+    }
+    if (!input || bridge->inputIndex >= input->mNumberBuffers) return noErr;
+    const AudioBuffer *source = &input->mBuffers[bridge->inputIndex];
+    if (source->mNumberChannels != bridge->inputChannels) return noErr;
+    const float *data = source->mData;
+    UInt32 available = MinFrames(source), transferred = 0, channelStart = 1;
+    float maxLevel = 0;
+    float gain = atomic_load_explicit(&bridge->gain, memory_order_relaxed);
+    for (UInt32 stream = 0; stream < output->mNumberBuffers; stream++) {
+        AudioBuffer *dest = &output->mBuffers[stream];
+        UInt32 frames = MIN(MinFrames(dest), available);
+        float *out = dest->mData;
+        for (UInt32 ch = 0; ch < dest->mNumberChannels; ch++) {
+            UInt32 channel = channelStart + ch;
+            if (channel != bridge->outputLeft && channel != bridge->outputRight) continue;
+            UInt32 side = channel == bridge->outputRight && bridge->inputChannels == 2 ? 1 : 0;
+            for (UInt32 i = 0; i < frames; i++) {
+                float value = data[i * bridge->inputChannels + side] * gain;
+                out[i * dest->mNumberChannels + ch] = value;
+                maxLevel = fmaxf(maxLevel, fabsf(value));
+            }
+            transferred = MAX(transferred, frames);
+        }
+        channelStart += dest->mNumberChannels;
+    }
+    atomic_fetch_add_explicit(&bridge->writtenFrames, transferred, memory_order_relaxed);
+    atomic_store_explicit(&bridge->peak, (UInt32)(fminf(maxLevel, 1.0f) * 10000), memory_order_relaxed);
+    return noErr;
+}
+
+static OSStatus DiscardAudio(AudioDeviceID device, const AudioTimeStamp *now,
+                             const AudioBufferList *input, const AudioTimeStamp *inputTime,
+                             AudioBufferList *output, const AudioTimeStamp *outputTime, void *context) {
+    (void)device; (void)now; (void)input; (void)inputTime; (void)output; (void)outputTime;
+    atomic_store_explicit((_Atomic(BOOL) *)context, YES, memory_order_relaxed);
+    return noErr;
+}
+
+static BOOL IsFloatPCM(AudioStreamBasicDescription format) {
+    return format.mFormatID == kAudioFormatLinearPCM && (format.mFormatFlags & kAudioFormatFlagIsFloat) &&
+           format.mBitsPerChannel == 32 && format.mBytesPerFrame >= sizeof(float);
+}
+
+static BOOL ReadFormat(AudioObjectID stream, AudioStreamBasicDescription *format) {
+    UInt32 size = sizeof(*format);
+    return ReadProperty(stream, kAudioStreamPropertyVirtualFormat, kAudioObjectPropertyScopeGlobal, format, &size) == noErr;
+}
+
+@interface MRRoute ()
+@property(nonatomic, readwrite, getter=isActive) BOOL active;
+@property(nonatomic, readwrite) BOOL exclusive;
+@property(nonatomic, readwrite) double actualRate;
+@property(nonatomic, readwrite) NSString *outputUID;
+@end
+
+@implementation MRRoute {
+    AudioObjectID _tap;
+    AudioDeviceID _aggregate;
+    AudioDeviceIOProcID _io;
+    BOOL _started;
+    AudioObjectID _muteTap;
+    AudioDeviceID _muteAggregate;
+    AudioDeviceIOProcID _muteIO;
+    BOOL _muteStarted;
+    _Atomic(BOOL) _muteReady;
+    CATapDescription *_description;
+    NSArray<NSNumber *> *_participants;
+    Bridge _bridge;
+    NSMutableDictionary *_saved;
+    NSMutableDictionary *_oldRates;
+    NSMutableDictionary *_writtenRates;
+    NSTask *_watchdog;
+    NSString *_volumeUID;
+    float _virtualVolume;
+    UInt32 _virtualMute;
+    BOOL _hardwareVolume;
+    BOOL _hardwareMute;
+    int _lock;
+}
+
+- (instancetype)init {
+    if ((self = [super init])) _lock = -1;
+    return self;
+}
+
+- (UInt64)renderedFrames { return atomic_load_explicit(&_bridge.writtenFrames, memory_order_relaxed); }
+- (float)lastLevel { return atomic_load_explicit(&_bridge.peak, memory_order_relaxed) / 10000.0f; }
+
+- (void)closeBridge {
+    if (_started) AudioDeviceStop(_aggregate, _io);
+    if (_io) AudioDeviceDestroyIOProcID(_aggregate, _io);
+    if (_aggregate) AudioHardwareDestroyAggregateDevice(_aggregate);
+    if (_tap) AudioHardwareDestroyProcessTap(_tap);
+    if (_muteStarted) AudioDeviceStop(_muteAggregate, _muteIO);
+    if (_muteIO) AudioDeviceDestroyIOProcID(_muteAggregate, _muteIO);
+    if (_muteAggregate) AudioHardwareDestroyAggregateDevice(_muteAggregate);
+    if (_muteTap) AudioHardwareDestroyProcessTap(_muteTap);
+    _started = NO;
+    _io = NULL;
+    _aggregate = kAudioObjectUnknown;
+    _tap = kAudioObjectUnknown;
+    _muteStarted = NO;
+    _muteIO = NULL;
+    _muteAggregate = kAudioObjectUnknown;
+    _muteTap = kAudioObjectUnknown;
+    _description = nil;
+    _participants = nil;
+}
+
+- (OSStatus)muteDirectOutputOn:(NSString *)deviceUID {
+    AudioObjectID own = OwnProcessObject();
+    if (!own) return kAudioHardwareBadObjectError;
+    CATapDescription *mute = [[CATapDescription alloc] initExcludingProcesses:@[@(own)] andDeviceUID:deviceUID withStream:0];
+    mute.privateTap = YES;
+    mute.name = @"MusicRoute Exclusive Output";
+    mute.muteBehavior = CATapMutedWhenTapped;
+    if (@available(macOS 26.0, *)) mute.bundleIDs = @[MRBundleID];
+    OSStatus status = AudioHardwareCreateProcessTap(mute, &_muteTap);
+    if (status != noErr) return status;
+    NSString *uid = ReadString(_muteTap, kAudioTapPropertyUID);
+    if (!uid) return kAudioHardwareBadObjectError;
+    NSDictionary *composition = @{
+        @kAudioAggregateDeviceNameKey: @"MusicRoute Output Guard",
+        @kAudioAggregateDeviceUIDKey: NSUUID.UUID.UUIDString,
+        @kAudioAggregateDeviceIsPrivateKey: @YES,
+        @kAudioAggregateDeviceTapListKey: @[@{@kAudioSubTapUIDKey: uid}],
+        @kAudioAggregateDeviceTapAutoStartKey: @NO
+    };
+    status = AudioHardwareCreateAggregateDevice((__bridge CFDictionaryRef)composition, &_muteAggregate);
+    if (status != noErr) return status;
+    atomic_store(&_muteReady, NO);
+    status = AudioDeviceCreateIOProcID(_muteAggregate, DiscardAudio, &_muteReady, &_muteIO);
+    if (status != noErr) return status;
+    status = AudioDeviceStart(_muteAggregate, _muteIO);
+    if (status != noErr) return status;
+    _muteStarted = YES;
+    for (int i = 0; i < 50; i++) {
+        if (atomic_load(&_muteReady)) return noErr;
+        [NSThread sleepForTimeInterval:0.01];
+    }
+    return kAudioHardwareNotRunningError;
+}
+
+- (BOOL)saveRoute:(NSString **)message {
+    _saved[@"rates"] = _oldRates;
+    _saved[@"written"] = _writtenRates;
+    if ([_saved writeToFile:StatePath() atomically:YES]) return YES;
+    if (message) *message = @"无法保存原音频输出，已停止切换。";
+    return NO;
+}
+
+- (BOOL)startWatchdog:(NSString **)message {
+    _watchdog = [NSTask new];
+    NSString *executable = NSBundle.mainBundle.executablePath;
+    _watchdog.executableURL = [NSURL fileURLWithPath:executable];
+    _watchdog.arguments = @[@"--watch-route", [NSString stringWithFormat:@"%d", getpid()]];
+    _watchdog.standardOutput = NSFileHandle.fileHandleWithNullDevice;
+    _watchdog.standardError = NSFileHandle.fileHandleWithNullDevice;
+    NSError *error;
+    if ([_watchdog launchAndReturnError:&error]) return YES;
+    _watchdog = nil;
+    if (message) *message = @"无法启动音频输出恢复程序。";
+    return NO;
+}
+
+- (BOOL)makeBridge:(AudioDeviceID)physical rate:(double)rate exclusive:(BOOL)exclusive message:(NSString **)message {
+    _participants = exclusive ? ProcessObjects(@"com.apple.Music") : @[];
+    _description = exclusive
+        ? [[CATapDescription alloc] initWithProcesses:_participants andDeviceUID:MRSinkUID withStream:0]
+        : [[CATapDescription alloc] initExcludingProcesses:@[] andDeviceUID:MRSinkUID withStream:0];
+    _description.exclusive = !exclusive;
+    _description.privateTap = YES;
+    _description.muteBehavior = CATapUnmuted;
+    _description.name = @"MusicRoute Input";
+    if (@available(macOS 26.0, *)) {
+        if (exclusive) {
+            _description.bundleIDs = @[@"com.apple.Music"];
+            _description.processRestoreEnabled = YES;
+        }
+    }
+    NSString *tapUID, *deviceUID;
+    NSDictionary *composition;
+    NSData *inStreams, *outStreams;
+    OSStatus status = AudioHardwareCreateProcessTap(_description, &_tap);
+    if (status != noErr) goto failed;
+    tapUID = ReadString(_tap, kAudioTapPropertyUID);
+    AudioStreamBasicDescription tapFormat = {0};
+    UInt32 tapSize = sizeof(tapFormat);
+    if (!tapUID || ReadProperty(_tap, kAudioTapPropertyFormat, kAudioObjectPropertyScopeGlobal, &tapFormat, &tapSize) != noErr ||
+        !IsFloatPCM(tapFormat) || tapFormat.mSampleRate != rate ||
+        tapFormat.mChannelsPerFrame > 2 || tapFormat.mChannelsPerFrame == 0 ||
+        (tapFormat.mChannelsPerFrame == 2 && (tapFormat.mFormatFlags & kAudioFormatFlagIsNonInterleaved))) {
+        status = kAudioDeviceUnsupportedFormatError;
+        goto failed;
+    }
+
+    deviceUID = ReadString(physical, kAudioDevicePropertyDeviceUID);
+    composition = @{
+        @kAudioAggregateDeviceNameKey: @"MusicRoute Monitor",
+        @kAudioAggregateDeviceUIDKey: NSUUID.UUID.UUIDString,
+        @kAudioAggregateDeviceIsPrivateKey: @YES,
+        @kAudioAggregateDeviceTapAutoStartKey: @NO,
+        @kAudioAggregateDeviceMainSubDeviceKey: deviceUID,
+        @kAudioAggregateDeviceSubDeviceListKey: @[@{@kAudioSubDeviceUIDKey: deviceUID}],
+        @kAudioAggregateDeviceTapListKey: @[@{
+            @kAudioSubTapUIDKey: tapUID,
+            @kAudioSubTapDriftCompensationKey: @YES,
+            @kAudioSubTapDriftCompensationQualityKey: @(kAudioAggregateDriftCompensationHighQuality)
+        }]
+    };
+    status = AudioHardwareCreateAggregateDevice((__bridge CFDictionaryRef)composition, &_aggregate);
+    if (status != noErr) goto failed;
+    inStreams = ReadList(_aggregate, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput);
+    outStreams = ReadList(_aggregate, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeOutput);
+    NSUInteger inputCount = inStreams.length / sizeof(AudioStreamID);
+    NSUInteger outputCount = outStreams.length / sizeof(AudioStreamID);
+    if (inputCount == 0 || outputCount == 0) { status = kAudioDeviceUnsupportedFormatError; goto failed; }
+    const AudioStreamID *inputs = inStreams.bytes, *outputs = outStreams.bytes;
+    AudioStreamBasicDescription format = {0};
+    if (!ReadFormat(inputs[inputCount - 1], &format) || !IsFloatPCM(format) ||
+        format.mSampleRate != rate || format.mChannelsPerFrame != tapFormat.mChannelsPerFrame) {
+        status = kAudioDeviceUnsupportedFormatError;
+        goto failed;
+    }
+    for (NSUInteger i = 0; i < outputCount; i++) {
+        if (!ReadFormat(outputs[i], &format) || !IsFloatPCM(format) || format.mSampleRate != rate) {
+            status = kAudioDeviceUnsupportedFormatError;
+            goto failed;
+        }
+    }
+    UInt32 stereo[2] = {1, 2};
+    UInt32 stereoSize = sizeof(stereo);
+    ReadProperty(physical, kAudioDevicePropertyPreferredChannelsForStereo, kAudioObjectPropertyScopeOutput, stereo, &stereoSize);
+    _bridge.inputIndex = (UInt32)inputCount - 1;
+    _bridge.inputChannels = tapFormat.mChannelsPerFrame;
+    _bridge.outputLeft = stereo[0] ?: 1;
+    _bridge.outputRight = stereo[1] ?: 2;
+    atomic_store(&_bridge.writtenFrames, 0);
+    atomic_store(&_bridge.peak, 0);
+    atomic_store(&_bridge.callbacks, 0);
+    status = AudioDeviceCreateIOProcID(_aggregate, MonitorAudio, &_bridge, &_io);
+    if (status != noErr) goto failed;
+    status = AudioDeviceStart(_aggregate, _io);
+    if (status != noErr) goto failed;
+    _started = YES;
+    for (int i = 0; i < 70; i++) {
+        if (atomic_load(&_bridge.callbacks)) {
+            status = exclusive ? [self muteDirectOutputOn:deviceUID] : noErr;
+            if (status == noErr) return YES;
+            goto failed;
+        }
+        [NSThread sleepForTimeInterval:0.01];
+    }
+    status = kAudioHardwareNotRunningError;
+failed:
+    if (message) {
+        *message = [NSString stringWithFormat:@"无法启动音频通道（%d）。请检查系统音频录制权限和输出设备。", (int)status];
+    }
+    [self closeBridge];
+    return NO;
+}
+
+- (BOOL)startWithOutput:(NSString *)uid exclusive:(BOOL)exclusive sampleRate:(double)sampleRate message:(NSString **)message {
+    if (self.active) return YES;
+    AudioDeviceID sink = MRDeviceForUID(MRSinkUID);
+    if (!sink) { if (message) *message = @"请先安装 MusicRoute 音频驱动。"; return NO; }
+    _lock = OpenRouteLock();
+    if (_lock < 0) { if (message) *message = @"MusicRoute 已在另一个进程中运行。"; return NO; }
+    RestoreRoute();
+    NSString *previous = MRDefaultUID(defaults[0]);
+    NSString *system = MRDefaultUID(defaults[1]);
+    _saved = [@{@"output": previous ?: @"", @"system": system ?: @""} mutableCopy];
+    _oldRates = [NSMutableDictionary dictionary];
+    _writtenRates = [NSMutableDictionary dictionary];
+    if (!uid.length) uid = previous;
+    if (![MROutputs() filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"uid == %@", uid ?: @""]].count)
+        uid = MROutputs().firstObject[@"uid"];
+    if (!uid.length) { if (message) *message = @"找不到可用的有线耳机、扬声器或 USB 输出。"; [self stop]; return NO; }
+    if (![self saveRoute:message] || ![self startWatchdog:message] ||
+        ![self changeOutput:uid exclusive:exclusive sampleRate:sampleRate message:message]) {
+        [self stop];
+        return NO;
+    }
+    if (!SetDefault(defaults[1], sink) || !SetDefault(defaults[0], sink)) {
+        if (message) *message = @"macOS 未把系统声音切到虚拟驱动。";
+        [self stop];
+        return NO;
+    }
+    self.active = YES;
+    return YES;
+}
+
+- (BOOL)changeOutput:(NSString *)uid exclusive:(BOOL)exclusive sampleRate:(double)sampleRate message:(NSString **)message {
+    AudioDeviceID physical = MRDeviceForUID(uid);
+    AudioDeviceID sink = MRDeviceForUID(MRSinkUID);
+    double rate = SelectRate(physical, sampleRate);
+    if (!physical || !sink || !rate) {
+        if (message) *message = @"输出设备没有可用的采样率。";
+        return NO;
+    }
+    if (_started && [self.outputUID isEqualToString:uid] && self.actualRate == rate && self.exclusive == exclusive &&
+        MRDeviceRate(physical) == rate && MRDeviceRate(sink) == rate) return YES;
+    [self closeBridge];
+    double original = MRDeviceRate(physical);
+    if (original > 0 && !_oldRates[uid]) _oldRates[uid] = @(original);
+    _writtenRates[uid] = @(rate);
+    if (![_volumeUID isEqualToString:uid]) {
+        _volumeUID = uid;
+        _virtualVolume = 1;
+        _virtualMute = 0;
+        _hardwareVolume = ReadControl(physical, kAudioDevicePropertyVolumeScalar, &_virtualVolume);
+        _hardwareMute = ReadControl(physical, kAudioDevicePropertyMute, &_virtualMute);
+        WriteControl(sink, kAudioDevicePropertyVolumeScalar, &_virtualVolume);
+        WriteControl(sink, kAudioDevicePropertyMute, &_virtualMute);
+        atomic_store(&_bridge.gain, 1.0f);
+    }
+    if (![self saveRoute:message] || !MRSetSampleRate(physical, rate, message) || !MRSetSampleRate(sink, rate, message) ||
+        ![self makeBridge:physical rate:rate exclusive:exclusive message:message]) return NO;
+    self.actualRate = MRDeviceRate(physical);
+    self.outputUID = uid;
+    self.exclusive = exclusive;
+    return YES;
+}
+
+- (void)refreshMusicProcesses {
+    if (!_started) return;
+    AudioDeviceID sink = MRDeviceForUID(MRSinkUID), output = MRDeviceForUID(self.outputUID);
+    float volume;
+    UInt32 mute;
+    if (ReadControl(sink, kAudioDevicePropertyVolumeScalar, &volume) && volume != _virtualVolume) {
+        _virtualVolume = volume;
+        if (_hardwareVolume && !WriteControl(output, kAudioDevicePropertyVolumeScalar, &volume)) _hardwareVolume = NO;
+    }
+    if (ReadControl(sink, kAudioDevicePropertyMute, &mute) && mute != _virtualMute) {
+        _virtualMute = mute;
+        if (_hardwareMute && !WriteControl(output, kAudioDevicePropertyMute, &mute)) _hardwareMute = NO;
+    }
+    atomic_store(&_bridge.gain, _virtualMute && !_hardwareMute ? 0.0f : (_hardwareVolume ? 1.0f : _virtualVolume));
+    if (!self.exclusive) return;
+    NSArray<NSNumber *> *processes = ProcessObjects(@"com.apple.Music");
+    if ([processes isEqualToArray:_participants]) return;
+    _description.processes = processes;
+    AudioObjectPropertyAddress property = Property(kAudioTapPropertyDescription, kAudioObjectPropertyScopeGlobal);
+    CATapDescription *description = _description;
+    if (AudioObjectSetPropertyData(_tap, &property, 0, NULL, sizeof(description), &description) == noErr)
+        _participants = processes;
+}
+
+- (void)stop {
+    [self closeBridge];
+    if (_lock >= 0) {
+        RestoreRoute();
+        close(_lock);
+        _lock = -1;
+    }
+    if (_watchdog.running) [_watchdog terminate];
+    _watchdog = nil;
+    _saved = nil;
+    _oldRates = nil;
+    _writtenRates = nil;
+    _volumeUID = nil;
+    self.active = NO;
+    self.actualRate = 0;
+    self.outputUID = nil;
+}
+@end

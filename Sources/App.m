@@ -275,7 +275,11 @@ static NSDictionary *OutputForUID(NSArray<NSDictionary *> *outputs, NSString *ui
 }
 
 - (void)checkRoute {
-    if (_busy || !_active) return;
+    if (_busy) return;
+    if (!_active) {
+        dispatch_async(_audio, ^{ MRObserveIdleOutput(); });
+        return;
+    }
     NSString *current = MRDefaultUID(kAudioHardwarePropertyDefaultOutputDevice);
     NSArray<NSDictionary *> *devices = MROutputs();
     NSDictionary *actual = OutputForUID(devices, _usedUID);

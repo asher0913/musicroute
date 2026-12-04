@@ -14,6 +14,7 @@ static const AudioObjectID systemObject = kAudioObjectSystemObject;
 static const AudioObjectPropertySelector defaults[] = {
     kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyDefaultSystemOutputDevice
 };
+static NSString *const rememberedOutputs[] = {@"lastNormalOutputUID", @"lastNormalSystemOutputUID"};
 static const double rates[] = {44100, 48000, 88200, 96000, 176400, 192000};
 
 static AudioObjectPropertyAddress Property(AudioObjectPropertySelector selector, AudioObjectPropertyScope scope) {
@@ -206,9 +207,30 @@ static int OpenRouteLock(void) {
     return fd;
 }
 
+static void UpdateIdleOutput(BOOL mayRestore) {
+    NSUserDefaults *preferences = NSUserDefaults.standardUserDefaults;
+    for (NSUInteger i = 0; i < sizeof(defaults) / sizeof(defaults[0]); i++) {
+        NSString *current = MRDefaultUID(defaults[i]);
+        NSString *previous = [preferences stringForKey:rememberedOutputs[i]];
+        if ([current isEqualToString:MRSinkUID]) {
+            if (!mayRestore) continue;
+            AudioDeviceID fallback = MRDeviceForUID(previous);
+            if (!fallback) {
+                NSString *other = MRDefaultUID(defaults[1 - i]);
+                if (![other isEqualToString:MRSinkUID]) fallback = MRDeviceForUID(other);
+            }
+            if (!fallback) fallback = MRDeviceForUID(MROutputs().firstObject[@"uid"]);
+            if (fallback && SetDefault(defaults[i], fallback))
+                current = MRDefaultUID(defaults[i]);
+        }
+        if (current.length && ![current isEqualToString:MRSinkUID] && ![current isEqualToString:previous])
+            [preferences setObject:current forKey:rememberedOutputs[i]];
+    }
+}
+
 static void RestoreRoute(void) {
     NSDictionary *backup = [NSDictionary dictionaryWithContentsOfFile:StatePath()];
-    if (!backup) return;
+    if (!backup) { UpdateIdleOutput(YES); return; }
     NSString *previous = backup[@"output"];
     NSString *system = backup[@"system"];
     NSArray *fallbacks = MROutputs();
@@ -228,8 +250,10 @@ static void RestoreRoute(void) {
             MRSetSampleRate(device, [oldRates[uid] doubleValue], NULL);
     }
     if (![MRDefaultUID(defaults[0]) isEqualToString:MRSinkUID] &&
-        ![MRDefaultUID(defaults[1]) isEqualToString:MRSinkUID])
+        ![MRDefaultUID(defaults[1]) isEqualToString:MRSinkUID]) {
         [NSFileManager.defaultManager removeItemAtPath:StatePath() error:NULL];
+        UpdateIdleOutput(NO);
+    }
 }
 
 void MRRecoverRoute(void) {
@@ -237,6 +261,15 @@ void MRRecoverRoute(void) {
     if (fd < 0) return;
     RestoreRoute();
     close(fd);
+}
+
+void MRObserveIdleOutput(void) {
+    if ([MRDefaultUID(defaults[0]) isEqualToString:MRSinkUID] ||
+        [MRDefaultUID(defaults[1]) isEqualToString:MRSinkUID]) {
+        MRRecoverRoute();
+    } else {
+        UpdateIdleOutput(NO);
+    }
 }
 
 int MRWaitForRouteOwner(pid_t owner) {

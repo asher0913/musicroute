@@ -13,6 +13,7 @@ BOOL MRDriverSupportsVisibility(void);
 double MRDeviceRate(AudioDeviceID device);
 double MRDevicePCMBitrate(AudioDeviceID device);
 BOOL MRSetSampleRate(AudioDeviceID device, double rate, NSString * _Nullable * _Nullable message);
+BOOL MRSetDirectSampleRate(AudioDeviceID device, double rate, NSString * _Nullable * _Nullable message);
 void MRRecoverRoute(void);
 void MRObserveIdleOutput(void);
 int MRWaitForRouteOwner(pid_t owner);

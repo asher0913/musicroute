@@ -190,6 +190,14 @@ static double SelectRate(AudioDeviceID device, double request) {
     return preferred ?: closest;
 }
 
+BOOL MRSetDirectSampleRate(AudioDeviceID device, double rate, NSString **message) {
+    if (MRDeviceRate(device) != rate && SelectRate(device, rate) != rate) {
+        if (message) *message = [NSString stringWithFormat:MRText(@"The current output does not support %g kHz."), rate / 1000.0];
+        return NO;
+    }
+    return MRSetSampleRate(device, rate, message);
+}
+
 static NSArray<NSNumber *> *ProcessObjects(NSString *bundle) {
     NSData *data = ReadList(systemObject, kAudioHardwarePropertyProcessObjectList, kAudioObjectPropertyScopeGlobal);
     const AudioObjectID *objects = data.bytes;

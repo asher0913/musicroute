@@ -9,6 +9,7 @@ typedef NS_ENUM(NSInteger, MRRateEvidence) {
 double MRParseMusicRate(NSString *message, MRRateEvidence * _Nullable evidence);
 
 @interface MRRateMonitor : NSObject
+@property(nonatomic, copy) void (^ _Nullable onTrackChange)(void);
 @property(nonatomic, copy) void (^ _Nullable onRate)(double rate, MRRateEvidence evidence);
 @property(nonatomic, copy) void (^ _Nullable onStatus)(NSString *status);
 - (void)start;

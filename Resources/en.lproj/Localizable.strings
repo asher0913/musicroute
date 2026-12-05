@@ -39,3 +39,7 @@
 "Detecting the current track’s sample rate…" = "Detecting the current track’s sample rate…";
 "Apple Music log monitoring stopped." = "Apple Music log monitoring stopped.";
 "Could not read Apple Music logs." = "Could not read Apple Music logs.";
+"Start Direct Sample Rate Switching" = "Start Direct Sample Rate Switching";
+"Stop Direct Sample Rate Switching" = "Stop Direct Sample Rate Switching";
+"Choose speakers, wired headphones, or a USB audio device in macOS Sound." = "Choose speakers, wired headphones, or a USB audio device in macOS Sound.";
+"The current output does not support %g kHz." = "The current output does not support %g kHz.";

@@ -39,3 +39,7 @@
 "Detecting the current track’s sample rate…" = "正在识别当前曲目的采样率…";
 "Apple Music log monitoring stopped." = "Apple Music 日志监视已停止。";
 "Could not read Apple Music logs." = "无法读取 Apple Music 的日志。";
+"Start Direct Sample Rate Switching" = "开启直出自动切换采样率";
+"Stop Direct Sample Rate Switching" = "停止直出自动切换采样率";
+"Choose speakers, wired headphones, or a USB audio device in macOS Sound." = "请在 macOS 声音设置中选择扬声器、有线耳机或 USB 音频设备。";
+"The current output does not support %g kHz." = "当前输出设备不支持 %g kHz。";

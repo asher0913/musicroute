@@ -35,6 +35,7 @@ static NSDictionary *OutputForUID(NSArray<NSDictionary *> *outputs, NSString *ui
     NSInteger _displayMode;
     BOOL _exclusive;
     BOOL _active;
+    BOOL _direct;
     BOOL _busy;
     BOOL _quitting;
 }
@@ -59,6 +60,7 @@ static NSDictionary *OutputForUID(NSArray<NSDictionary *> *outputs, NSString *ui
     dispatch_async(_audio, ^{ MRRecoverRoute(); });
 
     __weak typeof(self) weakSelf = self;
+    _monitor.onTrackChange = ^{ [weakSelf clearDirectTrackRate]; };
     _monitor.onRate = ^(double rate, MRRateEvidence evidence) {
         (void)evidence;
         [weakSelf recognizedRate:rate];
@@ -70,6 +72,10 @@ static NSDictionary *OutputForUID(NSArray<NSDictionary *> *outputs, NSString *ui
     }];
 }
 
+- (void)clearDirectTrackRate {
+    if (_direct) _sourceRate = 0;
+}
+
 - (void)updateDetail:(NSString *)status {
     _detail = status;
     [self updateIndicator];
@@ -77,14 +83,15 @@ static NSDictionary *OutputForUID(NSArray<NSDictionary *> *outputs, NSString *ui
 
 - (void)updateIndicator {
     NSStatusBarButton *button = _item.button;
-    button.image = [NSImage imageWithSystemSymbolName:_active ? @"waveform.circle.fill" : @"waveform.circle"
+    BOOL running = _active || _direct;
+    button.image = [NSImage imageWithSystemSymbolName:running ? @"waveform.circle.fill" : @"waveform.circle"
                              accessibilityDescription:@"MusicRoute"];
     button.imagePosition = NSImageLeading;
     NSMutableArray<NSString *> *labels = [NSMutableArray array];
-    if (_active && _actualRate && (_displayMode == 1 || _displayMode == 3)) [labels addObject:RateLabel(_actualRate)];
-    if (_active && _bitrate && (_displayMode == 2 || _displayMode == 3)) [labels addObject:BitrateLabel(_bitrate)];
+    if (running && _actualRate && (_displayMode == 1 || _displayMode == 3)) [labels addObject:RateLabel(_actualRate)];
+    if (running && _bitrate && (_displayMode == 2 || _displayMode == 3)) [labels addObject:BitrateLabel(_bitrate)];
     button.title = labels.count ? [@" " stringByAppendingString:[labels componentsJoinedByString:@" · "]] : @"";
-    button.toolTip = _error ?: (_active ? [NSString stringWithFormat:MRText(@"MusicRoute · Apple Music %@ · Output %@ · PCM %@"),
+    button.toolTip = _error ?: (running ? [NSString stringWithFormat:MRText(@"MusicRoute · Apple Music %@ · Output %@ · PCM %@"),
                                          RateLabel(_sourceRate), RateLabel(_actualRate), BitrateLabel(_bitrate)] : @"MusicRoute");
     button.accessibilityLabel = @"MusicRoute";
 }
@@ -111,37 +118,43 @@ static NSDictionary *OutputForUID(NSArray<NSDictionary *> *outputs, NSString *ui
     [self addText:@"MusicRoute" to:menu];
     if (_busy) [self addText:MRText(@"Configuring audio…") to:menu];
     if (_error) [self addText:_error to:menu];
-    if (_active) {
-        NSString *name = OutputForUID(devices, _usedUID)[@"name"] ?: _usedUID;
+    if (_active || _direct) {
+        NSString *name = OutputForUID(devices, _usedUID)[@"name"];
+        if (!name && !_direct) name = _usedUID;
         [self addText:[NSString stringWithFormat:MRText(@"Apple Music: %@"), _sourceRate ? RateLabel(_sourceRate) : MRText(@"Waiting for sample rate")] to:menu];
         [self addText:[NSString stringWithFormat:MRText(@"Actual output: %@ · %@"), name ?: @"—", RateLabel(_actualRate)] to:menu];
         [self addText:[NSString stringWithFormat:MRText(@"PCM bitrate: %@"), BitrateLabel(_bitrate)] to:menu];
         if (_detail) [self addText:MRText(_detail) to:menu];
     }
     [menu addItem:NSMenuItem.separatorItem];
+    [self addAction:_direct ? MRText(@"Stop Direct Sample Rate Switching") : MRText(@"Start Direct Sample Rate Switching")
+             action:@selector(toggleDirect:) enabled:!_active && !_busy to:menu];
     if (currentDriver) {
         [self addAction:_active ? MRText(@"Stop and Restore System Audio") : MRText(@"Start Apple Music Forwarding")
-                 action:@selector(toggleRoute:) enabled:!_busy && (devices.count || _active) to:menu];
+                 action:@selector(toggleRoute:) enabled:!_direct && !_busy && (devices.count || _active) to:menu];
     } else {
         [self addAction:driver ? MRText(@"Update Virtual Audio Driver…") : MRText(@"Install Virtual Audio Driver…")
-                 action:@selector(installDriver:) enabled:!_busy to:menu];
+                 action:@selector(installDriver:) enabled:!_direct && !_busy to:menu];
     }
-    NSMenuItem *exclusive = [self addAction:MRText(@"Play Apple Music Only") action:@selector(toggleExclusive:)
-                                   enabled:!_busy to:menu];
-    exclusive.state = _exclusive ? NSControlStateValueOn : NSControlStateValueOff;
 
-    NSMenuItem *output = [[NSMenuItem alloc] initWithTitle:MRText(@"Output Device") action:nil keyEquivalent:@""];
-    NSMenu *outputs = [[NSMenu alloc] initWithTitle:MRText(@"Output Device")];
-    outputs.autoenablesItems = NO;
-    NSMenuItem *automatic = [self addAction:MRText(@"Automatic (Follow Headphone Connections)") action:@selector(selectOutput:) enabled:!_busy to:outputs];
-    automatic.state = _selectedUID ? NSControlStateValueOff : NSControlStateValueOn;
-    for (NSDictionary *device in devices) {
-        NSMenuItem *choice = [self addAction:device[@"name"] action:@selector(selectOutput:) enabled:!_busy to:outputs];
-        choice.representedObject = device[@"uid"];
-        choice.state = [_selectedUID isEqualToString:device[@"uid"]] ? NSControlStateValueOn : NSControlStateValueOff;
+    if (!_direct) {
+        NSMenuItem *exclusive = [self addAction:MRText(@"Play Apple Music Only") action:@selector(toggleExclusive:)
+                                       enabled:!_busy to:menu];
+        exclusive.state = _exclusive ? NSControlStateValueOn : NSControlStateValueOff;
+
+        NSMenuItem *output = [[NSMenuItem alloc] initWithTitle:MRText(@"Output Device") action:nil keyEquivalent:@""];
+        NSMenu *outputs = [[NSMenu alloc] initWithTitle:MRText(@"Output Device")];
+        outputs.autoenablesItems = NO;
+        NSMenuItem *automatic = [self addAction:MRText(@"Automatic (Follow Headphone Connections)") action:@selector(selectOutput:) enabled:!_busy to:outputs];
+        automatic.state = _selectedUID ? NSControlStateValueOff : NSControlStateValueOn;
+        for (NSDictionary *device in devices) {
+            NSMenuItem *choice = [self addAction:device[@"name"] action:@selector(selectOutput:) enabled:!_busy to:outputs];
+            choice.representedObject = device[@"uid"];
+            choice.state = [_selectedUID isEqualToString:device[@"uid"]] ? NSControlStateValueOn : NSControlStateValueOff;
+        }
+        output.submenu = outputs;
+        [menu addItem:output];
     }
-    output.submenu = outputs;
-    [menu addItem:output];
     NSMenuItem *display = [[NSMenuItem alloc] initWithTitle:MRText(@"Menu Bar Display") action:nil keyEquivalent:@""];
     NSMenu *displayOptions = [[NSMenu alloc] initWithTitle:MRText(@"Menu Bar Display")];
     displayOptions.autoenablesItems = NO;
@@ -169,8 +182,8 @@ static NSDictionary *OutputForUID(NSArray<NSDictionary *> *outputs, NSString *ui
     [menu addItem:language];
     [menu addItem:NSMenuItem.separatorItem];
     [self addAction:MRText(@"Open Audio MIDI Setup") action:@selector(openMIDI:) enabled:YES to:menu];
-    if (_error) [self addAction:MRText(@"Open System Audio Recording Permissions") action:@selector(openAudioPermission:) enabled:YES to:menu];
-    if (driver) [self addAction:MRText(@"Remove Virtual Audio Driver…") action:@selector(removeDriver:) enabled:!_active && !_busy to:menu];
+    if (_error && !_direct) [self addAction:MRText(@"Open System Audio Recording Permissions") action:@selector(openAudioPermission:) enabled:YES to:menu];
+    if (driver) [self addAction:MRText(@"Remove Virtual Audio Driver…") action:@selector(removeDriver:) enabled:!_direct && !_active && !_busy to:menu];
     [self addAction:MRText(@"Quit MusicRoute") action:@selector(quit:) enabled:!_busy to:menu].keyEquivalent = @"q";
 }
 
@@ -195,10 +208,71 @@ static NSDictionary *OutputForUID(NSArray<NSDictionary *> *outputs, NSString *ui
     [self updateIndicator];
 }
 
+- (void)toggleDirect:(id)sender {
+    (void)sender;
+    if (_busy || _active) return;
+    _direct = !_direct;
+    _usedUID = nil;
+    _sourceRate = 0;
+    _actualRate = 0;
+    _bitrate = 0;
+    _detail = nil;
+    _error = nil;
+    if (_direct) {
+        [_monitor start];
+        [self checkDirectOutput:NO];
+    } else {
+        [_monitor stop];
+    }
+    [self updateIndicator];
+}
+
+- (void)checkDirectOutput:(BOOL)match {
+    NSString *uid = MRDefaultUID(kAudioHardwarePropertyDefaultOutputDevice);
+    AudioDeviceID output = OutputForUID(MROutputs(), uid) ? MRDeviceForUID(uid) : kAudioObjectUnknown;
+    double actual = MRDeviceRate(output);
+    double bitrate = MRDevicePCMBitrate(output);
+    BOOL changed = (uid || _usedUID) && ![_usedUID isEqualToString:uid];
+    BOOL becameAvailable = actual > 0 && _actualRate == 0;
+    BOOL refresh = changed || actual != _actualRate || bitrate != _bitrate;
+    _usedUID = uid;
+    _actualRate = actual;
+    _bitrate = bitrate;
+    if (!output) {
+        if (!_error || changed) {
+            _error = MRText(@"Choose speakers, wired headphones, or a USB audio device in macOS Sound.");
+            [self updateIndicator];
+        }
+        return;
+    }
+    if (changed || becameAvailable) _error = nil;
+    double requested = _sourceRate;
+    if ((match || changed || becameAvailable) && requested > 0) {
+        _error = nil;
+        refresh = YES;
+        if (actual != requested) {
+            _busy = YES;
+            dispatch_async(_audio, ^{
+                NSString *message = nil;
+                if ([uid isEqualToString:MRDefaultUID(kAudioHardwarePropertyDefaultOutputDevice)])
+                    MRSetDirectSampleRate(output, requested, &message);
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    self->_busy = NO;
+                    if (self->_quitting) return;
+                    self->_error = message;
+                    [self checkDirectOutput:self->_sourceRate != requested];
+                    [self updateIndicator];
+                });
+            });
+        }
+    }
+    if (refresh) [self updateIndicator];
+}
+
 - (void)toggleRoute:(id)sender {
     (void)sender;
     if (_active) { [self stopRoute]; return; }
-    if (_busy) return;
+    if (_busy || _direct) return;
     _sourceRate = 0;
     _error = nil;
     _detail = nil;
@@ -251,6 +325,7 @@ static NSDictionary *OutputForUID(NSArray<NSDictionary *> *outputs, NSString *ui
     BOOL first = _sourceRate == 0;
     _sourceRate = rate;
     _detail = nil;
+    if (_direct && !_busy && (first || _actualRate != rate)) [self checkDirectOutput:YES];
     if (_active && !_busy && (first || _actualRate != rate)) [self reconfigure:_usedUID restart:NO];
     [self updateIndicator];
 }
@@ -298,6 +373,10 @@ static NSDictionary *OutputForUID(NSArray<NSDictionary *> *outputs, NSString *ui
 
 - (void)checkRoute {
     if (_busy) return;
+    if (_direct) {
+        [self checkDirectOutput:NO];
+        return;
+    }
     if (!_active) {
         dispatch_async(_audio, ^{ MRObserveIdleOutput(); });
         return;
@@ -350,7 +429,7 @@ static NSDictionary *OutputForUID(NSArray<NSDictionary *> *outputs, NSString *ui
 }
 
 - (void)performDriverOperation:(NSString *)operation {
-    if (_busy || _active) return;
+    if (_busy || _active || _direct) return;
     _busy = YES;
     _error = nil;
     NSString *authorizationPrompt = [operation isEqualToString:@"remove"] ?

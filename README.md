@@ -2,10 +2,10 @@
 
 **English** · [简体中文](README.zh-Hans.md)
 
-MusicRoute is a macOS menu bar app that forwards Apple Music to your built-in speakers,
-wired headphones, or USB audio device. It can match the output sample rate to the
-track being played. Turn on **Play Apple Music Only** to keep other apps’ audio out
-of the selected output.
+MusicRoute is a macOS menu bar app that matches your output device’s sample rate to
+the track playing in Apple Music. It works with built-in speakers, wired headphones,
+and USB audio devices. Use direct output or forward Apple Music to isolate it from
+other apps’ sound.
 
 ## Install and use
 
@@ -13,13 +13,24 @@ of the selected output.
    unzip it, and drag `MusicRoute.app` to Applications.
 2. Open MusicRoute and click its waveform icon in the menu bar. The app starts
    in English. To switch at any time, choose **Language → 简体中文**.
-3. Choose **Install Virtual Audio Driver**, or **Update Virtual Audio Driver**
+
+### Direct output
+
+Choose your output device in macOS Sound, then choose **Start Direct Sample Rate
+Switching** in MusicRoute. MusicRoute adjusts the device’s sample rate in Core Audio
+while macOS continues to play audio directly. This mode works without the virtual
+driver or system audio recording permission. Other apps can play through the same
+device. Stopping direct switching leaves the last sample rate in Audio MIDI Setup.
+
+### Forward Apple Music
+
+1. Choose **Install Virtual Audio Driver**, or **Update Virtual Audio Driver**
    if the menu offers an update. Approve the system prompt. Audio may briefly stop.
-4. Choose **Start Apple Music Forwarding**. When you start for the first time, allow
+2. Choose **Start Apple Music Forwarding**. When you start for the first time, allow
    system audio recording when macOS asks.
-5. Choose a device or automatic switching under **Output Device**. Use **Menu Bar
-   Display** to show the output sample rate, PCM bitrate, both, or just the icon.
-6. While forwarding is on, **MusicRoute** appears in the macOS sound output list.
+3. Choose a device or automatic switching under **Output Device**. Turn on **Play
+   Apple Music Only** to keep other apps’ audio out of the selected output.
+4. While forwarding is on, **MusicRoute** appears in the macOS sound output list.
    Stopping forwarding or quitting restores your previous output and hides MusicRoute.
    To uninstall the driver, stop forwarding and choose **Remove Virtual Audio Driver**.
 
@@ -31,7 +42,9 @@ The default macOS security settings may block it on another Mac.
 
 - The **Apple Music** row shows the detected track sample rate. **Actual output**
   shows the rate reported by the output device. MusicRoute matches the track rate
-  when the device supports it and picks a nearby supported rate otherwise.
+  when the device supports it. If the track’s rate is unavailable, direct switching
+  leaves the device at its current rate and forwarding picks a nearby supported rate.
+- Use **Menu Bar Display** to show the output sample rate, PCM bitrate, both, or just the icon.
 - The PCM bitrate uses the output sample rate, bit depth, and channel count
   reported by Core Audio. This figure describes the device’s PCM output. It does not measure compressed
   ALAC bitrate or Apple Music network traffic.

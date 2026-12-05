@@ -92,6 +92,7 @@ double MRParseMusicRate(NSString *message, MRRateEvidence *evidence) {
     _transition = NSProcessInfo.processInfo.systemUptime;
     _hasAnchor = YES;
     _strongest = MRRateEvidenceNone;
+    if (self.onTrackChange) self.onTrackChange();
     if (self.onStatus) self.onStatus(@"Detecting the current track’s sample rate…");
     [self scheduleEvaluation];
 }

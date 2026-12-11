@@ -55,3 +55,8 @@
 "Reset to Flat" = "Reset to Flat";
 "Preamp" = "Preamp";
 "EQ applies to forwarded audio. Lower Preamp when boosting bands to leave room for peaks." = "EQ applies to forwarded audio. Lower Preamp when boosting bands to leave room for peaks.";
+"Output PCM format unavailable" = "Output PCM format unavailable";
+"Output PCM: %u-bit float · %@" = "Output PCM: %u-bit float · %@";
+"Output PCM: %u-bit integer · %@" = "Output PCM: %u-bit integer · %@";
+"Start forwarding to see the output PCM format." = "Start forwarding to see the output PCM format.";
+"Peak above 0 dBFS. Lower Preamp to prevent clipping." = "Peak above 0 dBFS. Lower Preamp to prevent clipping.";

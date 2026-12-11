@@ -14,6 +14,15 @@ static NSString *BitrateLabel(double value) {
     return value > 0 ? [NSString stringWithFormat:@"%g kb/s", value / 1000.0] : @"—";
 }
 
+static NSString *OutputFormatLabel(NSString *uid) {
+    MRPCMOutputFormat format = MRDevicePCMFormat(MRDeviceForUID(uid));
+    if (!format.bitsPerChannel || !format.sampleRate) return MRText(@"Output PCM format unavailable");
+    return [NSString stringWithFormat:format.floatingPoint
+                ? MRText(@"Output PCM: %u-bit float · %@")
+                : MRText(@"Output PCM: %u-bit integer · %@"),
+            format.bitsPerChannel, RateLabel(format.sampleRate)];
+}
+
 static NSDictionary *OutputForUID(NSArray<NSDictionary *> *outputs, NSString *uid) {
     for (NSDictionary *output in outputs) if ([output[@"uid"] isEqualToString:uid]) return output;
     return nil;
@@ -46,6 +55,8 @@ static MREQSettings LoadEqualizer(NSUserDefaults *preferences) {
     MRRouteSource _routeSource;
     MREQSettings _eqSettings;
     MREQWindow *_eqWindow;
+    UInt64 _lastOverFullScaleBlocks;
+    NSTimeInterval _overFullScaleUntil;
     BOOL _active;
     BOOL _direct;
     BOOL _busy;
@@ -150,6 +161,7 @@ static MREQSettings LoadEqualizer(NSUserDefaults *preferences) {
         else
             [self addText:[NSString stringWithFormat:MRText(@"Apple Music: %@"), _sourceRate ? RateLabel(_sourceRate) : MRText(@"Waiting for sample rate")] to:menu];
         [self addText:[NSString stringWithFormat:MRText(@"Actual output: %@ · %@"), name ?: @"—", RateLabel(_actualRate)] to:menu];
+        [self addText:OutputFormatLabel(_usedUID) to:menu];
         [self addText:[NSString stringWithFormat:MRText(@"PCM bitrate: %@"), BitrateLabel(_bitrate)] to:menu];
         if (_detail) [self addText:MRText(_detail) to:menu];
     }
@@ -261,6 +273,19 @@ static MREQSettings LoadEqualizer(NSUserDefaults *preferences) {
     [NSApp activate];
     [_eqWindow showWindow:nil];
     [_eqWindow.window makeKeyAndOrderFront:nil];
+    [self updateEqualizerReadout];
+}
+
+- (void)updateEqualizerReadout {
+    UInt64 overFullScale = _route.overFullScaleBlocks;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (!_active || !_eqSettings.enabled) _overFullScaleUntil = 0;
+    else if (overFullScale > _lastOverFullScaleBlocks) _overFullScaleUntil = now + 3;
+    _lastOverFullScaleBlocks = overFullScale;
+    if (_eqWindow.window.isVisible) {
+        NSString *format = _active ? OutputFormatLabel(_usedUID) : MRText(@"Start forwarding to see the output PCM format.");
+        [_eqWindow showOutputFormat:format overFullScale:now < _overFullScaleUntil];
+    }
 }
 
 - (void)updateEqualizer:(MREQSettings)settings {
@@ -272,6 +297,7 @@ static MREQSettings LoadEqualizer(NSUserDefaults *preferences) {
     [preferences setFloat:settings.preamp forKey:@"equalizerPreamp"];
     [preferences setObject:bands forKey:@"equalizerBands"];
     dispatch_async(_audio, ^{ [self->_route setEqualizerSettings:settings]; });
+    [self updateEqualizerReadout];
 }
 
 - (void)toggleDirect:(id)sender {
@@ -452,6 +478,7 @@ static MREQSettings LoadEqualizer(NSUserDefaults *preferences) {
 
 - (void)checkRoute {
     if (_busy) return;
+    [self updateEqualizerReadout];
     if (_direct) {
         [self checkDirectOutput:NO];
         return;

@@ -79,12 +79,30 @@ and follows Apple Music when its track rate is detected.
 1. Select your wired headphones or USB DAC in **Output Device**, then start forwarding.
 2. Open **Equalizer…** in the menu bar and check **Enable Equalizer**.
 3. Adjust the ten bands from 31 Hz to 16 kHz, each from −12 to +12 dB.
-   Lower **Preamp** if you boost several bands or hear clipping.
+   Lower **Preamp** if you boost several bands. A peak warning appears when
+   the forwarded PCM goes above 0 dBFS. Lower the preamp until the warning clears.
 4. Use **Reset to Flat** to return all gains to 0 dB. Uncheck **Enable Equalizer**
    to bypass the effect while keeping your curve. MusicRoute saves your settings.
 
 The same curve applies to all audio included in the selected forwarding source.
 With **System Mix**, this also includes notifications and other apps.
+
+### Preserve the output PCM format
+
+The **Output PCM** readout shows the selected device’s reported sample rate,
+bit depth, and integer or floating-point format. The EQ controls change gain
+and filter coefficients, so the selected device format stays in place while
+you adjust them. For a 24-bit/48 kHz output, select that format in Audio MIDI
+Setup if the device offers it and check the readout while playing a 48 kHz track.
+[Apple’s Audio MIDI Setup guide](https://support.apple.com/en-tm/guide/audio-midi-setup/ams59f301fda/mac)
+
+Some devices expose 32-bit float PCM or only 16-bit integer PCM to macOS. The
+readout reflects the device’s physical stream format. A 24-bit source can be
+represented exactly as 32-bit float PCM before processing. Active EQ changes
+the sample values by design, while bypass and flat settings leave the EQ stage’s
+input samples untouched at unity output gain. These checks apply to the EQ
+stage. The rest of the forwarding path can still involve Core Audio clock
+compensation and device conversion.
 
 ## What the sample rate and bitrate mean
 
@@ -141,8 +159,10 @@ private aggregate audio device → physical device.
   device’s stereo channels, and uses Core Audio drift compensation to keep the audio
   clocks aligned. The audio is processed on the Mac in real time and never saved to files.
 - With EQ enabled, the bridge applies a preamp and a bank of peaking biquad filters to
-  each channel of the forwarded PCM. It crossfades gain changes over 20 ms to reduce
-  clicks. The forwarding mode still determines the device’s sample rate.
+  each channel of the forwarded PCM. The control queue calculates coefficients,
+  and the audio callback filters in double precision and crossfades updates over
+  20 ms to reduce clicks. EQ processing adds no lossy encoding stage or independent
+  sample-rate conversion. The forwarding mode still determines the device’s sample rate.
 - At the end of a session, MusicRoute tears down the taps and restores the previous
   system output if it still controls it. It restores a device’s original sample rate
   when the device is still available and the rate is still what MusicRoute last set.

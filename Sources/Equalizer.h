@@ -14,7 +14,11 @@ typedef struct {
 } MREQSettings;
 
 typedef struct {
-    double b0, b1, b2, a1, a2;
+    double b0, b1, b2, a2;
+} MREQCoefficients;
+
+typedef struct {
+    MREQCoefficients coefficients;
     double z1[2], z2[2];
 } MREQFilter;
 
@@ -25,15 +29,20 @@ typedef struct {
 } MREQBank;
 
 typedef struct {
-    // One control-queue writer. Only the audio callback mutates the filter banks while running.
+    _Atomic double b0, b1, b2, a2;
+} MREQPublishedCoefficients;
+
+typedef struct {
+    // One control-queue writer computes and publishes coefficients. The render callback owns the histories.
+    MREQSettings settings;
+    double sampleRate;
     atomic_uint revision;
-    atomic_bool enabled;
-    _Atomic float preamp;
-    _Atomic float bands[MREQBandCount];
+    atomic_uint filterCount;
+    _Atomic double gain;
+    MREQPublishedCoefficients coefficients[MREQBandCount];
     unsigned appliedRevision;
     MREQBank banks[2];
     unsigned currentBank, fadeRemaining, fadeLength;
-    double sampleRate;
 } MREqualizer;
 
 float MREQClampGain(float gain);
@@ -41,4 +50,4 @@ void MREQInit(MREqualizer *eq);
 void MREQSetSettings(MREqualizer *eq, MREQSettings settings);
 void MREQPrepare(MREqualizer *eq, double sampleRate);
 void MREQBeginBlock(MREqualizer *eq);
-void MREQProcess(MREqualizer *eq, float samples[2]);
+void MREQProcess(MREqualizer *eq, float samples[2], float outputGain);

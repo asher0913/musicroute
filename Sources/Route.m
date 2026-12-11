@@ -116,24 +116,44 @@ double MRDeviceRate(AudioDeviceID device) {
     return rate;
 }
 
-double MRDevicePCMBitrate(AudioDeviceID device) {
+MRPCMOutputFormat MRDevicePCMFormat(AudioDeviceID device) {
     NSData *outputs = ReadList(device, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeOutput);
     const AudioStreamID *streams = outputs.bytes;
     UInt32 stereo[2] = {1, 2}, size = sizeof(stereo);
     ReadProperty(device, kAudioDevicePropertyPreferredChannelsForStereo, kAudioObjectPropertyScopeOutput, stereo, &size);
-    UInt32 nextChannel = 1, bitsPerFrame = 0;
+    MRPCMOutputFormat result = {0};
+    UInt32 nextChannel = 1;
     for (NSUInteger index = 0; index < outputs.length / sizeof(*streams); index++) {
         AudioStreamBasicDescription format = {0};
         size = sizeof(format);
         if (ReadProperty(streams[index], kAudioStreamPropertyPhysicalFormat, kAudioObjectPropertyScopeGlobal, &format, &size) != noErr)
             continue;
         UInt32 first = nextChannel;
+        size = sizeof(first);
+        ReadProperty(streams[index], kAudioStreamPropertyStartingChannel, kAudioObjectPropertyScopeGlobal, &first, &size);
+        if (!first) first = nextChannel;
         nextChannel = first + format.mChannelsPerFrame;
-        if (format.mFormatID != kAudioFormatLinearPCM) continue;
-        if (stereo[0] >= first && stereo[0] < nextChannel) bitsPerFrame += format.mBitsPerChannel;
-        if (stereo[1] != stereo[0] && stereo[1] >= first && stereo[1] < nextChannel) bitsPerFrame += format.mBitsPerChannel;
+        UInt32 channels = (stereo[0] >= first && stereo[0] < nextChannel) +
+                          (stereo[1] != stereo[0] && stereo[1] >= first && stereo[1] < nextChannel);
+        if (!channels || format.mFormatID != kAudioFormatLinearPCM || !format.mBitsPerChannel) continue;
+        BOOL floatingPoint = (format.mFormatFlags & kAudioFormatFlagIsFloat) != 0;
+        if (!result.bitsPerFrame) {
+            result.sampleRate = format.mSampleRate;
+            result.bitsPerChannel = format.mBitsPerChannel;
+            result.floatingPoint = floatingPoint;
+        } else {
+            if (result.sampleRate != format.mSampleRate) result.sampleRate = 0;
+            if (result.bitsPerChannel != format.mBitsPerChannel || result.floatingPoint != floatingPoint)
+                result.bitsPerChannel = 0;
+        }
+        result.bitsPerFrame += channels * format.mBitsPerChannel;
     }
-    return MRDeviceRate(device) * bitsPerFrame;
+    return result;
+}
+
+double MRDevicePCMBitrate(AudioDeviceID device) {
+    MRPCMOutputFormat format = MRDevicePCMFormat(device);
+    return format.sampleRate * format.bitsPerFrame;
 }
 
 BOOL MRSetSampleRate(AudioDeviceID device, double rate, NSString **message) {
@@ -336,6 +356,7 @@ typedef struct {
     _Atomic(UInt64) writtenFrames;
     _Atomic(UInt32) peak;
     _Atomic(UInt64) callbacks;
+    _Atomic(UInt64) overFullScaleBlocks;
     _Atomic(float) gain;
     MREqualizer equalizer;
 } Bridge;
@@ -383,16 +404,17 @@ static OSStatus MonitorAudio(AudioDeviceID device, const AudioTimeStamp *now,
     for (UInt32 i = 0; i < transferred; i++) {
         const float *frame = data + i * bridge->inputChannels;
         float stereo[2] = {frame[0], frame[bridge->inputChannels - 1]};
-        MREQProcess(&bridge->equalizer, stereo);
+        MREQProcess(&bridge->equalizer, stereo, gain);
         for (unsigned side = 0; side < 2; side++) {
             if (i >= channels[side].frames) continue;
-            float value = stereo[side] * gain;
+            float value = stereo[side];
             channels[side].samples[i * channels[side].stride] = value;
             maxLevel = fmaxf(maxLevel, fabsf(value));
         }
     }
     atomic_fetch_add_explicit(&bridge->writtenFrames, transferred, memory_order_relaxed);
     atomic_store_explicit(&bridge->peak, (UInt32)(fminf(maxLevel, 1.0f) * 10000), memory_order_relaxed);
+    if (maxLevel > 1.0f) atomic_fetch_add_explicit(&bridge->overFullScaleBlocks, 1, memory_order_relaxed);
     return noErr;
 }
 
@@ -460,6 +482,7 @@ static BOOL ReadFormat(AudioObjectID stream, AudioStreamBasicDescription *format
 
 - (UInt64)renderedFrames { return atomic_load_explicit(&_bridge.writtenFrames, memory_order_relaxed); }
 - (float)lastLevel { return atomic_load_explicit(&_bridge.peak, memory_order_relaxed) / 10000.0f; }
+- (UInt64)overFullScaleBlocks { return atomic_load_explicit(&_bridge.overFullScaleBlocks, memory_order_relaxed); }
 - (void)setEqualizerSettings:(MREQSettings)settings { MREQSetSettings(&_bridge.equalizer, settings); }
 
 - (void)closeBridge {
@@ -645,6 +668,7 @@ static BOOL ReadFormat(AudioObjectID stream, AudioStreamBasicDescription *format
     atomic_store(&_bridge.writtenFrames, 0);
     atomic_store(&_bridge.peak, 0);
     atomic_store(&_bridge.callbacks, 0);
+    atomic_store(&_bridge.overFullScaleBlocks, 0);
     MREQPrepare(&_bridge.equalizer, rate);
     status = AudioDeviceCreateIOProcID(_aggregate, MonitorAudio, &_bridge, &_io);
     if (status != noErr) goto failed;

@@ -55,3 +55,8 @@
 "Reset to Flat" = "恢复平直";
 "Preamp" = "前级增益";
 "EQ applies to forwarded audio. Lower Preamp when boosting bands to leave room for peaks." = "均衡器用于转发的声音。提升频段时，可以调低前级增益以避免峰值削波。";
+"Output PCM format unavailable" = "无法读取 PCM 输出格式";
+"Output PCM: %u-bit float · %@" = "PCM 输出：%u 位浮点 · %@";
+"Output PCM: %u-bit integer · %@" = "PCM 输出：%u 位整数 · %@";
+"Start forwarding to see the output PCM format." = "开始转发后可查看 PCM 输出格式。";
+"Peak above 0 dBFS. Lower Preamp to prevent clipping." = "峰值已超过 0 dBFS，请降低前级增益以避免削波。";

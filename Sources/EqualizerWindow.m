@@ -8,10 +8,12 @@
     NSButton *_enabled;
     NSMutableArray<NSSlider *> *_sliders;
     NSMutableArray<NSTextField *> *_values;
+    NSTextField *_outputFormat;
+    NSTextField *_overFullScale;
 }
 
 - (instancetype)initWithSettings:(MREQSettings)settings changeHandler:(void (^)(MREQSettings))changeHandler {
-    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 790, 310)
+    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 790, 350)
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
     if (!(self = [super initWithWindow:window])) return nil;
     _settings = settings;
@@ -54,7 +56,18 @@
     NSTextField *hint = [NSTextField wrappingLabelWithString:MRText(@"EQ applies to forwarded audio. Lower Preamp when boosting bands to leave room for peaks.")];
     hint.textColor = NSColor.secondaryLabelColor;
     hint.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
-    NSStackView *body = [NSStackView stackViewWithViews:@[toolbar, faders, hint]];
+    _outputFormat = [NSTextField labelWithString:MRText(@"Start forwarding to see the output PCM format.")];
+    _outputFormat.font = [NSFont monospacedDigitSystemFontOfSize:NSFont.smallSystemFontSize weight:NSFontWeightMedium];
+    _overFullScale = [NSTextField wrappingLabelWithString:MRText(@"Peak above 0 dBFS. Lower Preamp to prevent clipping.")];
+    _overFullScale.textColor = NSColor.systemOrangeColor;
+    _overFullScale.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
+    _overFullScale.hidden = YES;
+    NSStackView *readout = [NSStackView stackViewWithViews:@[_outputFormat, hint, _overFullScale]];
+    readout.orientation = NSUserInterfaceLayoutOrientationVertical;
+    readout.alignment = NSLayoutAttributeLeading;
+    readout.spacing = 5;
+
+    NSStackView *body = [NSStackView stackViewWithViews:@[toolbar, faders, readout]];
     body.orientation = NSUserInterfaceLayoutOrientationVertical;
     body.alignment = NSLayoutAttributeCenterX;
     body.translatesAutoresizingMaskIntoConstraints = NO;
@@ -66,10 +79,17 @@
         [body.topAnchor constraintEqualToAnchor:window.contentView.topAnchor constant:18],
         [body.bottomAnchor constraintLessThanOrEqualToAnchor:window.contentView.bottomAnchor constant:-18],
         [toolbar.widthAnchor constraintEqualToAnchor:body.widthAnchor],
-        [hint.widthAnchor constraintEqualToAnchor:body.widthAnchor],
+        [readout.widthAnchor constraintEqualToAnchor:body.widthAnchor],
+        [hint.widthAnchor constraintEqualToAnchor:readout.widthAnchor],
+        [_overFullScale.widthAnchor constraintEqualToAnchor:readout.widthAnchor],
     ]];
     [window center];
     return self;
+}
+
+- (void)showOutputFormat:(NSString *)format overFullScale:(BOOL)overFullScale {
+    _outputFormat.stringValue = format;
+    _overFullScale.hidden = !overFullScale;
 }
 
 - (NSStackView *)sliderColumn:(NSString *)name index:(NSUInteger)index gain:(float)gain {

@@ -14,11 +14,19 @@ typedef NS_ENUM(NSInteger, MRRouteSource) {
     MRRouteSourceSystemMix,
 };
 
+typedef struct {
+    double sampleRate;
+    UInt32 bitsPerChannel;
+    UInt32 bitsPerFrame;
+    BOOL floatingPoint;
+} MRPCMOutputFormat;
+
 NSArray<NSDictionary *> *MROutputs(void);
 NSString * _Nullable MRDefaultUID(AudioObjectPropertySelector selector);
 AudioDeviceID MRDeviceForUID(NSString * _Nullable uid);
 BOOL MRDriverSupportsVisibility(void);
 double MRDeviceRate(AudioDeviceID device);
+MRPCMOutputFormat MRDevicePCMFormat(AudioDeviceID device);
 double MRDevicePCMBitrate(AudioDeviceID device);
 BOOL MRSetSampleRate(AudioDeviceID device, double rate, NSString * _Nullable * _Nullable message);
 BOOL MRSetDirectSampleRate(AudioDeviceID device, double rate, NSString * _Nullable * _Nullable message);
@@ -32,6 +40,7 @@ int MRWaitForRouteOwner(pid_t owner);
 @property(nonatomic, readonly) double actualRate;
 @property(nonatomic, readonly) UInt64 renderedFrames;
 @property(nonatomic, readonly) float lastLevel;
+@property(nonatomic, readonly) UInt64 overFullScaleBlocks;
 @property(nonatomic, readonly, nullable) NSString *outputUID;
 - (BOOL)startWithOutput:(nullable NSString *)uid source:(MRRouteSource)source sampleRate:(double)sampleRate message:(NSString * _Nullable * _Nullable)message;
 - (BOOL)changeOutput:(NSString *)uid source:(MRRouteSource)source sampleRate:(double)sampleRate message:(NSString * _Nullable * _Nullable)message;

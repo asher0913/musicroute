@@ -24,7 +24,7 @@ for size in 16 32 128 256 512; do
 done
 /usr/bin/iconutil -c icns "$iconset" -o "$bundle/Contents/Resources/AppIcon.icns"
 xcrun clang "${arch_flags[@]}" -std=gnu17 -O2 -fobjc-arc -fblocks -Wall -Wextra -Werror -mmacosx-version-min=15.4 \
-    "$root"/Sources/*.m -framework Foundation -framework AppKit -framework CoreAudio -framework Security \
+    "$root"/Sources/*.m "$root/Sources/Equalizer.c" -framework Foundation -framework AppKit -framework CoreAudio -framework Security \
     -o "$bundle/Contents/MacOS/MusicRoute"
 codesign --force --sign "$identity" --options runtime --timestamp=none "$bundle/Contents/MacOS/MusicRoute"
 signing_team="$(codesign -dv --verbose=2 "$bundle/Contents/MacOS/MusicRoute" 2>&1 | sed -n 's/^TeamIdentifier=//p')"

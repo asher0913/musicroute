@@ -1,10 +1,18 @@
 #import <Foundation/Foundation.h>
 #import <CoreAudio/CoreAudio.h>
+#include "Equalizer.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
 extern NSString *const MRSinkUID;
 extern NSString *const MRBundleID;
+
+typedef NS_ENUM(NSInteger, MRRouteSource) {
+    MRRouteSourceAppleMusic,
+    MRRouteSourceSpotify,
+    MRRouteSourceMusicApps,
+    MRRouteSourceSystemMix,
+};
 
 NSArray<NSDictionary *> *MROutputs(void);
 NSString * _Nullable MRDefaultUID(AudioObjectPropertySelector selector);
@@ -20,14 +28,15 @@ int MRWaitForRouteOwner(pid_t owner);
 
 @interface MRRoute : NSObject
 @property(nonatomic, readonly, getter=isActive) BOOL active;
-@property(nonatomic, readonly) BOOL exclusive;
+@property(nonatomic, readonly) MRRouteSource source;
 @property(nonatomic, readonly) double actualRate;
 @property(nonatomic, readonly) UInt64 renderedFrames;
 @property(nonatomic, readonly) float lastLevel;
 @property(nonatomic, readonly, nullable) NSString *outputUID;
-- (BOOL)startWithOutput:(nullable NSString *)uid exclusive:(BOOL)exclusive sampleRate:(double)sampleRate message:(NSString * _Nullable * _Nullable)message;
-- (BOOL)changeOutput:(NSString *)uid exclusive:(BOOL)exclusive sampleRate:(double)sampleRate message:(NSString * _Nullable * _Nullable)message;
-- (void)refreshMusicProcesses;
+- (BOOL)startWithOutput:(nullable NSString *)uid source:(MRRouteSource)source sampleRate:(double)sampleRate message:(NSString * _Nullable * _Nullable)message;
+- (BOOL)changeOutput:(NSString *)uid source:(MRRouteSource)source sampleRate:(double)sampleRate message:(NSString * _Nullable * _Nullable)message;
+- (void)setEqualizerSettings:(MREQSettings)settings;
+- (void)refreshAudio;
 - (void)stop;
 @end
 

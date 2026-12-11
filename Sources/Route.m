@@ -198,13 +198,29 @@ BOOL MRSetDirectSampleRate(AudioDeviceID device, double rate, NSString **message
     return MRSetSampleRate(device, rate, message);
 }
 
-static NSArray<NSNumber *> *ProcessObjects(NSString *bundle) {
+static NSArray<NSString *> *SourceBundles(MRRouteSource source) {
+    switch (source) {
+        case MRRouteSourceAppleMusic:
+            return @[@"com.apple.Music"];
+        case MRRouteSourceSpotify:
+            return @[@"com.spotify.client", @"com.spotify.client.helper", @"com.spotify.client.helper.renderer"];
+        case MRRouteSourceMusicApps:
+            return [SourceBundles(MRRouteSourceAppleMusic) arrayByAddingObjectsFromArray:SourceBundles(MRRouteSourceSpotify)];
+        case MRRouteSourceSystemMix:
+            return @[];
+    }
+    return @[];
+}
+
+static NSArray<NSNumber *> *ProcessObjects(NSArray<NSString *> *bundles) {
     NSData *data = ReadList(systemObject, kAudioHardwarePropertyProcessObjectList, kAudioObjectPropertyScopeGlobal);
     const AudioObjectID *objects = data.bytes;
     NSMutableArray *matches = [NSMutableArray array];
     for (NSUInteger i = 0; i < data.length / sizeof(*objects); i++) {
         NSString *identifier = ReadString(objects[i], kAudioProcessPropertyBundleID);
-        if ([identifier isEqualToString:bundle]) [matches addObject:@(objects[i])];
+        if ([bundles containsObject:identifier ?: @""] ||
+            ([bundles containsObject:@"com.spotify.client"] && [identifier hasPrefix:@"com.spotify.client."]))
+            [matches addObject:@(objects[i])];
     }
     return [matches sortedArrayUsingSelector:@selector(compare:)];
 }
@@ -321,6 +337,7 @@ typedef struct {
     _Atomic(UInt32) peak;
     _Atomic(UInt64) callbacks;
     _Atomic(float) gain;
+    MREqualizer equalizer;
 } Bridge;
 
 static UInt32 MinFrames(const AudioBuffer *buffer) {
@@ -343,25 +360,36 @@ static OSStatus MonitorAudio(AudioDeviceID device, const AudioTimeStamp *now,
     const AudioBuffer *source = &input->mBuffers[bridge->inputIndex];
     if (source->mNumberChannels != bridge->inputChannels) return noErr;
     const float *data = source->mData;
-    UInt32 available = MinFrames(source), transferred = 0, channelStart = 1;
-    float maxLevel = 0;
-    float gain = atomic_load_explicit(&bridge->gain, memory_order_relaxed);
+    struct { float *samples; UInt32 stride, frames; } channels[2] = {0};
+    UInt32 available = MinFrames(source), channelStart = 1;
     for (UInt32 stream = 0; stream < output->mNumberBuffers; stream++) {
         AudioBuffer *dest = &output->mBuffers[stream];
         UInt32 frames = MIN(MinFrames(dest), available);
         float *out = dest->mData;
         for (UInt32 ch = 0; ch < dest->mNumberChannels; ch++) {
             UInt32 channel = channelStart + ch;
-            if (channel != bridge->outputLeft && channel != bridge->outputRight) continue;
-            UInt32 side = channel == bridge->outputRight && bridge->inputChannels == 2 ? 1 : 0;
-            for (UInt32 i = 0; i < frames; i++) {
-                float value = data[i * bridge->inputChannels + side] * gain;
-                out[i * dest->mNumberChannels + ch] = value;
-                maxLevel = fmaxf(maxLevel, fabsf(value));
-            }
-            transferred = MAX(transferred, frames);
+            if (!frames || (channel != bridge->outputLeft && channel != bridge->outputRight)) continue;
+            unsigned side = channel == bridge->outputRight ? 1 : 0;
+            channels[side].samples = out + ch;
+            channels[side].stride = dest->mNumberChannels;
+            channels[side].frames = frames;
         }
         channelStart += dest->mNumberChannels;
+    }
+    UInt32 transferred = MAX(channels[0].frames, channels[1].frames);
+    float maxLevel = 0;
+    float gain = atomic_load_explicit(&bridge->gain, memory_order_relaxed);
+    MREQBeginBlock(&bridge->equalizer);
+    for (UInt32 i = 0; i < transferred; i++) {
+        const float *frame = data + i * bridge->inputChannels;
+        float stereo[2] = {frame[0], frame[bridge->inputChannels - 1]};
+        MREQProcess(&bridge->equalizer, stereo);
+        for (unsigned side = 0; side < 2; side++) {
+            if (i >= channels[side].frames) continue;
+            float value = stereo[side] * gain;
+            channels[side].samples[i * channels[side].stride] = value;
+            maxLevel = fmaxf(maxLevel, fabsf(value));
+        }
     }
     atomic_fetch_add_explicit(&bridge->writtenFrames, transferred, memory_order_relaxed);
     atomic_store_explicit(&bridge->peak, (UInt32)(fminf(maxLevel, 1.0f) * 10000), memory_order_relaxed);
@@ -388,7 +416,7 @@ static BOOL ReadFormat(AudioObjectID stream, AudioStreamBasicDescription *format
 
 @interface MRRoute ()
 @property(nonatomic, readwrite, getter=isActive) BOOL active;
-@property(nonatomic, readwrite) BOOL exclusive;
+@property(nonatomic, readwrite) MRRouteSource source;
 @property(nonatomic, readwrite) double actualRate;
 @property(nonatomic, readwrite) NSString *outputUID;
 @end
@@ -424,6 +452,7 @@ static BOOL ReadFormat(AudioObjectID stream, AudioStreamBasicDescription *format
 - (instancetype)init {
     if ((self = [super init])) {
         _lock = -1;
+        MREQInit(&_bridge.equalizer);
         _leaseQueue = dispatch_queue_create("dev.asher0913.MusicRoute.Lease", DISPATCH_QUEUE_SERIAL);
     }
     return self;
@@ -431,6 +460,7 @@ static BOOL ReadFormat(AudioObjectID stream, AudioStreamBasicDescription *format
 
 - (UInt64)renderedFrames { return atomic_load_explicit(&_bridge.writtenFrames, memory_order_relaxed); }
 - (float)lastLevel { return atomic_load_explicit(&_bridge.peak, memory_order_relaxed) / 10000.0f; }
+- (void)setEqualizerSettings:(MREQSettings)settings { MREQSetSettings(&_bridge.equalizer, settings); }
 
 - (void)closeBridge {
     if (_started) AudioDeviceStop(_aggregate, _io);
@@ -538,8 +568,10 @@ static BOOL ReadFormat(AudioObjectID stream, AudioStreamBasicDescription *format
     _leasedSink = kAudioObjectUnknown;
 }
 
-- (BOOL)makeBridge:(AudioDeviceID)physical rate:(double)rate exclusive:(BOOL)exclusive message:(NSString **)message {
-    _participants = exclusive ? ProcessObjects(@"com.apple.Music") : @[];
+- (BOOL)makeBridge:(AudioDeviceID)physical rate:(double)rate source:(MRRouteSource)source message:(NSString **)message {
+    BOOL exclusive = source != MRRouteSourceSystemMix;
+    NSArray<NSString *> *bundles = SourceBundles(source);
+    _participants = exclusive ? ProcessObjects(bundles) : @[];
     _description = exclusive
         ? [[CATapDescription alloc] initWithProcesses:_participants andDeviceUID:MRSinkUID withStream:0]
         : [[CATapDescription alloc] initExcludingProcesses:@[] andDeviceUID:MRSinkUID withStream:0];
@@ -549,7 +581,7 @@ static BOOL ReadFormat(AudioObjectID stream, AudioStreamBasicDescription *format
     _description.name = @"MusicRoute Input";
     if (@available(macOS 26.0, *)) {
         if (exclusive) {
-            _description.bundleIDs = @[@"com.apple.Music"];
+            _description.bundleIDs = bundles;
             _description.processRestoreEnabled = YES;
         }
     }
@@ -613,6 +645,7 @@ static BOOL ReadFormat(AudioObjectID stream, AudioStreamBasicDescription *format
     atomic_store(&_bridge.writtenFrames, 0);
     atomic_store(&_bridge.peak, 0);
     atomic_store(&_bridge.callbacks, 0);
+    MREQPrepare(&_bridge.equalizer, rate);
     status = AudioDeviceCreateIOProcID(_aggregate, MonitorAudio, &_bridge, &_io);
     if (status != noErr) goto failed;
     status = AudioDeviceStart(_aggregate, _io);
@@ -635,7 +668,7 @@ failed:
     return NO;
 }
 
-- (BOOL)startWithOutput:(NSString *)uid exclusive:(BOOL)exclusive sampleRate:(double)sampleRate message:(NSString **)message {
+- (BOOL)startWithOutput:(NSString *)uid source:(MRRouteSource)source sampleRate:(double)sampleRate message:(NSString **)message {
     if (self.active) return YES;
     AudioDeviceID sink = MRDeviceForUID(MRSinkUID);
     if (!sink) { if (message) *message = MRText(@"Install the MusicRoute audio driver first."); return NO; }
@@ -657,7 +690,7 @@ failed:
     if (!uid.length) { if (message) *message = MRText(@"No wired headphones, speakers, or USB output are available."); [self stop]; return NO; }
     if (![self saveRoute:message] || ![self startWatchdog:message] ||
         ![self showSink:sink message:message] ||
-        ![self changeOutput:uid exclusive:exclusive sampleRate:sampleRate message:message]) {
+        ![self changeOutput:uid source:source sampleRate:sampleRate message:message]) {
         [self stop];
         return NO;
     }
@@ -670,7 +703,7 @@ failed:
     return YES;
 }
 
-- (BOOL)changeOutput:(NSString *)uid exclusive:(BOOL)exclusive sampleRate:(double)sampleRate message:(NSString **)message {
+- (BOOL)changeOutput:(NSString *)uid source:(MRRouteSource)source sampleRate:(double)sampleRate message:(NSString **)message {
     AudioDeviceID physical = MRDeviceForUID(uid);
     AudioDeviceID sink = MRDeviceForUID(MRSinkUID);
     double rate = SelectRate(physical, sampleRate);
@@ -678,7 +711,7 @@ failed:
         if (message) *message = MRText(@"The output device has no available sample rates.");
         return NO;
     }
-    if (_started && [self.outputUID isEqualToString:uid] && self.actualRate == rate && self.exclusive == exclusive &&
+    if (_started && [self.outputUID isEqualToString:uid] && self.actualRate == rate && self.source == source &&
         MRDeviceRate(physical) == rate && MRDeviceRate(sink) == rate) return YES;
     [self closeBridge];
     double original = MRDeviceRate(physical);
@@ -695,14 +728,14 @@ failed:
         atomic_store(&_bridge.gain, 1.0f);
     }
     if (![self saveRoute:message] || !MRSetSampleRate(physical, rate, message) || !MRSetSampleRate(sink, rate, message) ||
-        ![self makeBridge:physical rate:rate exclusive:exclusive message:message]) return NO;
+        ![self makeBridge:physical rate:rate source:source message:message]) return NO;
     self.actualRate = MRDeviceRate(physical);
     self.outputUID = uid;
-    self.exclusive = exclusive;
+    self.source = source;
     return YES;
 }
 
-- (void)refreshMusicProcesses {
+- (void)refreshAudio {
     if (!_started) return;
     AudioDeviceID sink = MRDeviceForUID(MRSinkUID), output = MRDeviceForUID(self.outputUID);
     float volume;
@@ -716,8 +749,8 @@ failed:
         if (_hardwareMute && !WriteControl(output, kAudioDevicePropertyMute, &mute)) _hardwareMute = NO;
     }
     atomic_store(&_bridge.gain, _virtualMute && !_hardwareMute ? 0.0f : (_hardwareVolume ? 1.0f : _virtualVolume));
-    if (!self.exclusive) return;
-    NSArray<NSNumber *> *processes = ProcessObjects(@"com.apple.Music");
+    if (self.source == MRRouteSourceSystemMix) return;
+    NSArray<NSNumber *> *processes = ProcessObjects(SourceBundles(self.source));
     if ([processes isEqualToArray:_participants]) return;
     _description.processes = processes;
     AudioObjectPropertyAddress property = Property(kAudioTapPropertyDescription, kAudioObjectPropertyScopeGlobal);

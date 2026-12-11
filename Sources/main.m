@@ -38,7 +38,7 @@ int main(int argc, char *argv[]) {
             MRRateMonitor *monitor = [MRRateMonitor new];
             NSString *message = nil;
             NSString *uid = [NSString stringWithUTF8String:argv[2]];
-            if (![route startWithOutput:uid exclusive:YES sampleRate:0 message:&message]) {
+            if (![route startWithOutput:uid source:MRRouteSourceAppleMusic sampleRate:0 message:&message]) {
                 fprintf(stderr, "%s\n", message.UTF8String);
                 return 1;
             }
@@ -47,7 +47,7 @@ int main(int argc, char *argv[]) {
             __block BOOL failed = NO;
             monitor.onRate = ^(double rate, MRRateEvidence evidence) {
                 NSString *failure = nil;
-                if (![route changeOutput:uid exclusive:YES sampleRate:rate message:&failure]) {
+                if (![route changeOutput:uid source:MRRouteSourceAppleMusic sampleRate:rate message:&failure]) {
                     fprintf(stderr, "%s\n", failure.UTF8String);
                     failed = YES;
                     return;
@@ -60,7 +60,7 @@ int main(int argc, char *argv[]) {
             do {
                 [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.7]];
                 printf("frames=%llu peak=%.4f\n", route.renderedFrames, route.lastLevel);
-                [route refreshMusicProcesses];
+                [route refreshAudio];
             } while (!failed && NSProcessInfo.processInfo.systemUptime < deadline);
             [monitor stop];
             [route stop];
@@ -71,9 +71,9 @@ int main(int argc, char *argv[]) {
             MRRoute *route = [MRRoute new];
             NSString *message = nil;
             NSString *uid = argc >= 3 ? [NSString stringWithUTF8String:argv[2]] : nil;
-            BOOL exclusive = argc < 5 || strcmp(argv[4], "mixed") != 0;
+            MRRouteSource source = argc < 5 || strcmp(argv[4], "mixed") != 0 ? MRRouteSourceAppleMusic : MRRouteSourceSystemMix;
             int seconds = argc >= 6 ? atoi(argv[5]) : 5;
-            if (![route startWithOutput:uid exclusive:exclusive sampleRate:argc >= 4 ? atoi(argv[3]) : 0 message:&message]) {
+            if (![route startWithOutput:uid source:source sampleRate:argc >= 4 ? atoi(argv[3]) : 0 message:&message]) {
                 fprintf(stderr, "%s\n", message.UTF8String);
                 return 1;
             }
@@ -83,7 +83,7 @@ int main(int argc, char *argv[]) {
                 [NSThread sleepForTimeInterval:1];
                 printf("frames=%llu peak=%.4f\n", route.renderedFrames, route.lastLevel);
                 fflush(stdout);
-                [route refreshMusicProcesses];
+                [route refreshAudio];
             }
             [route stop];
             printf("Restored %s\n", [MRDefaultUID(kAudioHardwarePropertyDefaultOutputDevice) UTF8String]);

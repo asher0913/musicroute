@@ -3,14 +3,16 @@
 [English](README.md) · **简体中文**
 
 MusicRoute 是一个 macOS 菜单栏应用，可让输出设备的采样率跟随 Apple Music 正在播放的曲目。
-你可以保留 macOS 的直出路径，也可以用虚拟设备转发，让扬声器、有线耳机或 DAC 只播放 Apple Music。
+你可以保留 macOS 的直出路径，也可以将 Apple Music、Spotify 或系统混音转发到扬声器、
+有线耳机或 DAC，并使用十段均衡器。
 
 ## 选择输出模式
 
 | | 直出 | 转发（音频路由） |
 | --- | --- | --- |
 | 实际发声设备 | macOS「声音」中当前选中的输出 | 在 MusicRoute 里指定设备，或让应用自动选择 |
-| **只播放 Apple Music** | 此模式不可用，其他应用可以通过同一设备发声 | 可以开启。取消勾选后会转发系统混音。 |
+| 音源 | macOS 继续将所有应用的声音送往所选设备 | 可选只播放 Apple Music、只播放 Spotify、两个音乐应用一起播放，或系统混音 |
+| 均衡器 | 此模式不可用 | 播放时实时调节十个频段和前级增益 |
 | 设置要求 | 无需安装 MusicRoute 虚拟驱动或授权系统音频录制 | 需要虚拟驱动和 macOS 的系统音频录制权限 |
 | 停止时 | 「音频 MIDI 设置」保留最后设置的采样率 | 恢复之前的系统输出，并隐藏 MusicRoute 虚拟设备 |
 
@@ -23,7 +25,7 @@ v0.1.4 已在一台 Apple M5 Mac 上实测有线耳机跟随 Apple Music 在线�
 并通过本地 ALAC 测试曲目验证了 96 kHz。内置扬声器成为默认输出时，直出模式也能跟随切换。
 其他 Mac 机型、系统版本及 DAC 组合的表现可能不同。
 
-[GitHub 发布包](https://github.com/asher0913/musicroute/releases/tag/v0.1.4)是使用
+[GitHub 发布包](https://github.com/asher0913/musicroute/releases)目前使用
 Apple Development 签名的预览版，尚未通过 Apple 公证。其他 Mac 的 Gatekeeper
 可能拦截这个安装包。[Apple 的签名与公证说明](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)
 
@@ -44,24 +46,37 @@ Apple Development 签名的预览版，尚未通过 Apple 公证。其他 Mac �
    你也可以在「音频 MIDI 设置」里手动改回去。
 
 直出会跟随 macOS 默认输出的变化。其他应用和系统声音仍可走同一个输出。
-想让设备只播放 Apple Music，可以先停止直出，再开始转发并开启「只播放 Apple Music」。
+想让设备只播放 Apple Music，可以先停止直出，在「转发音源」里选择「只播放 Apple Music」再开始转发。
 
-## 使用转发并锁定 Apple Music
+## 使用转发与选择音源
 
 1. 在 MusicRoute 空闲时选择 **安装虚拟音频驱动…**。如果菜单提供 **更新虚拟音频驱动…**，
    可以选该项。按 macOS 提示授权管理员权限。安装、更新或卸载驱动会短暂重启 Core Audio。
 2. 在 **输出设备** 里选定实体设备，或选 **自动（跟随耳机插拔）**。自动模式会优先使用当前
    支持的系统输出，也可以在连接新的有线耳机或 USB 设备时跟随切换。
-3. 勾选 **只播放 Apple Music**，再选 **开始 Apple Music 转发**。首次启动时，按 macOS
-   提示允许系统音频录制。播放 Apple Music 后，在「实际输出」确认设备和采样率。
+3. 在 **转发音源** 选择 **只播放 Apple Music**、**只播放 Spotify**、
+   **Apple Music 和 Spotify** 或 **系统混音**，再选 **开始音频转发**。
+   首次启动时，按 macOS 提示允许系统音频录制。播放音乐后，在「实际输出」确认设备和采样率。
 4. 转发期间，macOS「声音」会显示 **MusicRoute** 虚拟输出。想改到别的实体设备，请在
-   MusicRoute 的「输出设备」里选择。取消勾选「只播放 Apple Music」后，虚拟输出上的其他
+   MusicRoute 的「输出设备」里选择。选「系统混音」后，虚拟输出上的其他
    应用声音和系统声音也会一起转发。
 5. 选择 **停止并恢复正常声音** 或退出 MusicRoute 来结束转发。停止后，可以在同一菜单
    选择 **移除虚拟音频驱动…**。
 
-「只播放 Apple Music」作用在转发所选的输出设备上。Mac 上的其他输出不会被全局静音，
-Apple Music 也不会因此独占 DAC 本身。
+音源限制作用于转发所选的实体输出设备。用 Spotify 时，请用桌面应用在本机播放。
+「只播放 Spotify」优先请求 44.1 kHz。「Apple Music 和 Spotify」共用同一个设备采样率，
+检测到 Apple Music 曲目的采样率时会跟随它。
+
+## 使用均衡器
+
+1. 在「输出设备」中选好有线耳机或 USB DAC，再开始转发。
+2. 打开菜单里的 **均衡器…**，勾选 **启用均衡器**。
+3. 调整从 31 Hz 到 16 kHz 的十个频段。每段范围为 −12 到 +12 dB。
+   如果提升了多个频段或听到削波，可以调低 **前级增益**。
+4. 点 **恢复平直**，可把所有增益设回 0 dB。取消「启用均衡器」会旁路效果并保留曲线。
+   应用会记住你的设置。
+
+所选音源共用一条 EQ 曲线。选择「系统混音」时，通知和其他应用的声音也会经过均衡器。
 
 ## 采样率和码率分别表示什么
 
@@ -80,7 +95,7 @@ Apple Music 也不会因此独占 DAC 本身。
 
 ### 识别曲目采样率
 
-两种模式共用同一套检测逻辑。MusicRoute 监听 Apple Music 的播放通知，并在 macOS 统一日志中
+直出和 Apple Music 转发共用同一套检测逻辑。MusicRoute 监听 Apple Music 的播放通知，并在 macOS 统一日志中
 筛选播放及解码器格式事件。它会按换曲时间关联附近的日志，优先采用实际播放格式相关的证据，
 减少把预加载的下一首歌当成当前曲目的情况。如果格式日志来得晚或缺失，设备会沿用当前采样率，
 等检测到可靠的格式信息再调整。[检测代码](Sources/RateMonitor.m)
@@ -96,21 +111,23 @@ MusicRoute 本身不经过音频数据，因此直出时没有 MusicRoute 的 PC
 
 ### 转发的音频路径
 
-Apple Music 或系统混音 → MusicRoute 虚拟输出 → Core Audio 进程音频捕获（tap）→ 私有聚合设备 → 实体设备。
+Apple Music、Spotify 或系统混音 → MusicRoute 虚拟输出 → Core Audio 进程音频捕获（tap）→ 私有聚合设备 → 实体设备。
 
 - 转发期间，Core Audio HAL 虚拟驱动会成为系统默认输出。MusicRoute 先把虚拟设备和实体设备
   都设到选定的标称采样率，并检查两边格式，再开始转发。
-- 开启「只播放 Apple Music」后，私有 tap 只捕获 Apple Music 发往虚拟设备的 PCM。
-  关闭后，tap 捕获虚拟输出上的混音。单独播放 Apple Music 时还会建立第二个 tap，
+- 私有 tap 捕获选中的应用发往虚拟设备的 PCM，或捕获虚拟输出上的混音。按应用限制音源时
+  还会建立第二个 tap，
   将试图绕开转发、直接送到所选实体设备音频流的声音静音，MusicRoute 自己的转发声音除外。
 - 私有聚合设备把 tap 和实体设备组合起来，以实体设备作为主设备。转发使用 32 位浮点 PCM，
   将声音映射到设备的立体声声道，并启用 Core Audio 的时钟漂移补偿。
   音频在本机实时处理，不会保存成文件。
+- 启用 EQ 后，应用会对每个声道的 PCM 应用前级增益和一组双二阶峰值滤波器。
+  调整时用约 20 毫秒交叉淡化来减少杂音。EQ 会改变采样值，设备采样率由当前转发设置决定。
 - 停止转发时会关闭 tap。如果系统默认输出仍指向虚拟设备，MusicRoute 会恢复原来的输出。
   设备仍然连接、采样率也还是 MusicRoute 上次设定的值时，会恢复设备原先的采样率。
   异常退出时，后台恢复进程和虚拟驱动的限时启用机制会协助恢复正常声音并隐藏虚拟设备。
 
-[转发代码](Sources/Route.m) · [虚拟驱动代码](Driver/MusicRouteOutput.c) · [Apple 的 Core Audio tap 文档](https://developer.apple.com/documentation/coreaudio/capturing-system-audio-with-core-audio-taps)
+[转发代码](Sources/Route.m) · [均衡器代码](Sources/Equalizer.c) · [Audio EQ Cookbook](https://www.w3.org/TR/audio-eq-cookbook/) · [虚拟驱动代码](Driver/MusicRouteOutput.c) · [Apple 的 Core Audio tap 文档](https://developer.apple.com/documentation/coreaudio/capturing-system-audio-with-core-audio-taps)
 
 ## 两种模式的潜在音质区别
 
@@ -132,7 +149,7 @@ Apple Music 或系统混音 → MusicRoute 虚拟输出 → Core Audio 进程音
 | --- | --- |
 | 一直显示「等待采样率」 | 在 Apple Music 播放或换一首歌，触发新的格式事件。检测依赖当前 macOS 和「音乐」版本输出的日志。 |
 | 曲目和设备采样率不同 | 在「音频 MIDI 设置」中检查实体设备支持哪些采样率。如果支持曲目的采样率，等格式日志到达、设备完成切换后再看回读值。 |
-| 转发时没声音 | 确认「输出设备」里的实体设备、系统音频录制权限，以及「只播放 Apple Music」是否按预期勾选。应用报错时，菜单里有「打开系统音频录制权限」。 |
+| 转发时没声音 | 确认「输出设备」和「转发音源」是否选对。应用报错时，菜单里有「打开系统音频录制权限」。 |
 | macOS 声音列表里找不到 MusicRoute | 开始转发后才会显示虚拟输出。如果应用菜单提供安装或更新虚拟驱动的选项，先完成该操作。 |
 | 某个设备无法选择 | 当前版本支持 Core Audio 识别为内置、USB、雷雳或 PCI 的合适输出设备。蓝牙和 AirPlay 不在支持范围内。 |
 

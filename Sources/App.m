@@ -1,5 +1,6 @@
 #import "Localization.h"
 #import "App.h"
+#import "EqualizerWindow.h"
 #import "RateMonitor.h"
 #import "Route.h"
 #import <os/log.h>
@@ -18,6 +19,15 @@ static NSDictionary *OutputForUID(NSArray<NSDictionary *> *outputs, NSString *ui
     return nil;
 }
 
+static MREQSettings LoadEqualizer(NSUserDefaults *preferences) {
+    MREQSettings settings = {.enabled = [preferences boolForKey:@"equalizerEnabled"],
+        .preamp = MREQClampGain([preferences floatForKey:@"equalizerPreamp"])};
+    NSArray *stored = [preferences arrayForKey:@"equalizerBands"];
+    for (NSUInteger i = 0; i < MIN(stored.count, MREQBandCount); i++)
+        if ([stored[i] isKindOfClass:NSNumber.class]) settings.bands[i] = MREQClampGain([stored[i] floatValue]);
+    return settings;
+}
+
 @implementation MRApp {
     NSStatusItem *_item;
     MRRoute *_route;
@@ -33,7 +43,9 @@ static NSDictionary *OutputForUID(NSArray<NSDictionary *> *outputs, NSString *ui
     double _actualRate;
     double _bitrate;
     NSInteger _displayMode;
-    BOOL _exclusive;
+    MRRouteSource _routeSource;
+    MREQSettings _eqSettings;
+    MREQWindow *_eqWindow;
     BOOL _active;
     BOOL _direct;
     BOOL _busy;
@@ -47,7 +59,13 @@ static NSDictionary *OutputForUID(NSArray<NSDictionary *> *outputs, NSString *ui
     _audio = dispatch_queue_create("dev.asher0913.MusicRoute.Audio", DISPATCH_QUEUE_SERIAL);
     NSUserDefaults *preferences = NSUserDefaults.standardUserDefaults;
     [preferences registerDefaults:@{@"exclusive": @YES, @"displayMode": @3}];
-    _exclusive = [preferences boolForKey:@"exclusive"];
+    NSInteger source = [preferences integerForKey:@"routeSource"];
+    if ([preferences objectForKey:@"routeSource"] && source >= MRRouteSourceAppleMusic && source <= MRRouteSourceSystemMix)
+        _routeSource = source;
+    else
+        _routeSource = [preferences boolForKey:@"exclusive"] ? MRRouteSourceAppleMusic : MRRouteSourceSystemMix;
+    _eqSettings = LoadEqualizer(preferences);
+    [_route setEqualizerSettings:_eqSettings];
     _selectedUID = [preferences stringForKey:@"outputUID"];
     _displayMode = [preferences integerForKey:@"displayMode"];
 
@@ -91,8 +109,14 @@ static NSDictionary *OutputForUID(NSArray<NSDictionary *> *outputs, NSString *ui
     if (running && _actualRate && (_displayMode == 1 || _displayMode == 3)) [labels addObject:RateLabel(_actualRate)];
     if (running && _bitrate && (_displayMode == 2 || _displayMode == 3)) [labels addObject:BitrateLabel(_bitrate)];
     button.title = labels.count ? [@" " stringByAppendingString:[labels componentsJoinedByString:@" · "]] : @"";
-    button.toolTip = _error ?: (running ? [NSString stringWithFormat:MRText(@"MusicRoute · Apple Music %@ · Output %@ · PCM %@"),
-                                         RateLabel(_sourceRate), RateLabel(_actualRate), BitrateLabel(_bitrate)] : @"MusicRoute");
+    NSString *tooltip = @"MusicRoute";
+    if (running) {
+        tooltip = !_direct && _routeSource == MRRouteSourceSpotify
+            ? [NSString stringWithFormat:MRText(@"MusicRoute · Spotify · Output %@ · PCM %@"), RateLabel(_actualRate), BitrateLabel(_bitrate)]
+            : [NSString stringWithFormat:MRText(@"MusicRoute · Apple Music %@ · Output %@ · PCM %@"),
+                                         RateLabel(_sourceRate), RateLabel(_actualRate), BitrateLabel(_bitrate)];
+    }
+    button.toolTip = _error ?: tooltip;
     button.accessibilityLabel = @"MusicRoute";
 }
 
@@ -121,7 +145,10 @@ static NSDictionary *OutputForUID(NSArray<NSDictionary *> *outputs, NSString *ui
     if (_active || _direct) {
         NSString *name = OutputForUID(devices, _usedUID)[@"name"];
         if (!name && !_direct) name = _usedUID;
-        [self addText:[NSString stringWithFormat:MRText(@"Apple Music: %@"), _sourceRate ? RateLabel(_sourceRate) : MRText(@"Waiting for sample rate")] to:menu];
+        if (!_direct && _routeSource == MRRouteSourceSpotify)
+            [self addText:MRText(@"Spotify output target: 44.1 kHz") to:menu];
+        else
+            [self addText:[NSString stringWithFormat:MRText(@"Apple Music: %@"), _sourceRate ? RateLabel(_sourceRate) : MRText(@"Waiting for sample rate")] to:menu];
         [self addText:[NSString stringWithFormat:MRText(@"Actual output: %@ · %@"), name ?: @"—", RateLabel(_actualRate)] to:menu];
         [self addText:[NSString stringWithFormat:MRText(@"PCM bitrate: %@"), BitrateLabel(_bitrate)] to:menu];
         if (_detail) [self addText:MRText(_detail) to:menu];
@@ -130,7 +157,7 @@ static NSDictionary *OutputForUID(NSArray<NSDictionary *> *outputs, NSString *ui
     [self addAction:_direct ? MRText(@"Stop Direct Sample Rate Switching") : MRText(@"Start Direct Sample Rate Switching")
              action:@selector(toggleDirect:) enabled:!_active && !_busy to:menu];
     if (currentDriver) {
-        [self addAction:_active ? MRText(@"Stop and Restore System Audio") : MRText(@"Start Apple Music Forwarding")
+        [self addAction:_active ? MRText(@"Stop and Restore System Audio") : MRText(@"Start Audio Forwarding")
                  action:@selector(toggleRoute:) enabled:!_direct && !_busy && (devices.count || _active) to:menu];
     } else {
         [self addAction:driver ? MRText(@"Update Virtual Audio Driver…") : MRText(@"Install Virtual Audio Driver…")
@@ -138,9 +165,18 @@ static NSDictionary *OutputForUID(NSArray<NSDictionary *> *outputs, NSString *ui
     }
 
     if (!_direct) {
-        NSMenuItem *exclusive = [self addAction:MRText(@"Play Apple Music Only") action:@selector(toggleExclusive:)
-                                       enabled:!_busy to:menu];
-        exclusive.state = _exclusive ? NSControlStateValueOn : NSControlStateValueOff;
+        NSMenuItem *source = [[NSMenuItem alloc] initWithTitle:MRText(@"Forward Audio From") action:nil keyEquivalent:@""];
+        NSMenu *sources = [[NSMenu alloc] initWithTitle:source.title];
+        sources.autoenablesItems = NO;
+        NSArray<NSString *> *sourceNames = @[MRText(@"Apple Music Only"), MRText(@"Spotify Only"),
+                                             MRText(@"Apple Music and Spotify"), MRText(@"System Mix")];
+        for (NSUInteger i = 0; i < sourceNames.count; i++) {
+            NSMenuItem *choice = [self addAction:sourceNames[i] action:@selector(selectSource:) enabled:!_busy to:sources];
+            choice.tag = (NSInteger)i;
+            choice.state = choice.tag == _routeSource ? NSControlStateValueOn : NSControlStateValueOff;
+        }
+        source.submenu = sources;
+        [menu addItem:source];
 
         NSMenuItem *output = [[NSMenuItem alloc] initWithTitle:MRText(@"Output Device") action:nil keyEquivalent:@""];
         NSMenu *outputs = [[NSMenu alloc] initWithTitle:MRText(@"Output Device")];
@@ -154,6 +190,8 @@ static NSDictionary *OutputForUID(NSArray<NSDictionary *> *outputs, NSString *ui
         }
         output.submenu = outputs;
         [menu addItem:output];
+        NSMenuItem *eq = [self addAction:MRText(@"Equalizer…") action:@selector(openEqualizer:) enabled:YES to:menu];
+        eq.state = _eqSettings.enabled ? NSControlStateValueOn : NSControlStateValueOff;
     }
     NSMenuItem *display = [[NSMenuItem alloc] initWithTitle:MRText(@"Menu Bar Display") action:nil keyEquivalent:@""];
     NSMenu *displayOptions = [[NSMenu alloc] initWithTitle:MRText(@"Menu Bar Display")];
@@ -205,7 +243,35 @@ static NSDictionary *OutputForUID(NSArray<NSDictionary *> *outputs, NSString *ui
 
 - (void)selectLanguage:(NSMenuItem *)sender {
     MRSetLanguage(sender.representedObject);
+    BOOL visible = _eqWindow.window.isVisible;
+    [_eqWindow close];
+    _eqWindow = nil;
+    if (visible) [self openEqualizer:nil];
     [self updateIndicator];
+}
+
+- (void)openEqualizer:(id)sender {
+    (void)sender;
+    if (!_eqWindow) {
+        __weak typeof(self) weakSelf = self;
+        _eqWindow = [[MREQWindow alloc] initWithSettings:_eqSettings changeHandler:^(MREQSettings settings) {
+            [weakSelf updateEqualizer:settings];
+        }];
+    }
+    [NSApp activate];
+    [_eqWindow showWindow:nil];
+    [_eqWindow.window makeKeyAndOrderFront:nil];
+}
+
+- (void)updateEqualizer:(MREQSettings)settings {
+    _eqSettings = settings;
+    NSMutableArray<NSNumber *> *bands = [NSMutableArray arrayWithCapacity:MREQBandCount];
+    for (NSUInteger i = 0; i < MREQBandCount; i++) [bands addObject:@(settings.bands[i])];
+    NSUserDefaults *preferences = NSUserDefaults.standardUserDefaults;
+    [preferences setBool:settings.enabled forKey:@"equalizerEnabled"];
+    [preferences setFloat:settings.preamp forKey:@"equalizerPreamp"];
+    [preferences setObject:bands forKey:@"equalizerBands"];
+    dispatch_async(_audio, ^{ [self->_route setEqualizerSettings:settings]; });
 }
 
 - (void)toggleDirect:(id)sender {
@@ -278,12 +344,13 @@ static NSDictionary *OutputForUID(NSArray<NSDictionary *> *outputs, NSString *ui
     _detail = nil;
     _busy = YES;
     NSString *selected = _selectedUID;
-    BOOL exclusive = _exclusive;
+    MRRouteSource source = _routeSource;
+    double requested = [self forwardingRate];
     _lastDevices = MROutputs();
-    [_monitor start];
+    if (source != MRRouteSourceSpotify) [_monitor start];
     dispatch_async(_audio, ^{
         NSString *message = nil;
-        BOOL ok = [self->_route startWithOutput:selected exclusive:exclusive sampleRate:0 message:&message];
+        BOOL ok = [self->_route startWithOutput:selected source:source sampleRate:requested message:&message];
         NSString *uid = self->_route.outputUID;
         double rate = self->_route.actualRate;
         double bitrate = MRDevicePCMBitrate(MRDeviceForUID(uid));
@@ -330,11 +397,23 @@ static NSDictionary *OutputForUID(NSArray<NSDictionary *> *outputs, NSString *ui
     [self updateIndicator];
 }
 
-- (void)toggleExclusive:(id)sender {
-    (void)sender;
-    _exclusive = !_exclusive;
-    [NSUserDefaults.standardUserDefaults setBool:_exclusive forKey:@"exclusive"];
-    if (_active) [self reconfigure:_usedUID restart:NO];
+- (double)forwardingRate {
+    return _routeSource == MRRouteSourceSpotify ? 44100 : _sourceRate;
+}
+
+- (void)selectSource:(NSMenuItem *)sender {
+    if (_busy || _direct || sender.tag == _routeSource) return;
+    MRRouteSource previous = _routeSource;
+    _routeSource = sender.tag;
+    [NSUserDefaults.standardUserDefaults setInteger:_routeSource forKey:@"routeSource"];
+    if (!_active) return;
+    if (_routeSource == MRRouteSourceSpotify || previous == MRRouteSourceSpotify) {
+        _sourceRate = 0;
+        _detail = nil;
+        if (_routeSource == MRRouteSourceSpotify) [_monitor stop];
+        else [_monitor start];
+    }
+    [self reconfigure:_usedUID restart:NO];
 }
 
 - (void)selectOutput:(NSMenuItem *)sender {
@@ -346,13 +425,13 @@ static NSDictionary *OutputForUID(NSArray<NSDictionary *> *outputs, NSString *ui
 - (void)reconfigure:(NSString *)uid restart:(BOOL)restart {
     if (_busy || !_active || !uid) return;
     _busy = YES;
-    double requested = _sourceRate;
-    BOOL exclusive = _exclusive;
+    double requested = [self forwardingRate];
+    MRRouteSource source = _routeSource;
     dispatch_async(_audio, ^{
         NSString *message = nil;
         if (restart) [self->_route stop];
-        BOOL ok = restart ? [self->_route startWithOutput:uid exclusive:exclusive sampleRate:requested message:&message] :
-                  [self->_route changeOutput:uid exclusive:exclusive sampleRate:requested message:&message];
+        BOOL ok = restart ? [self->_route startWithOutput:uid source:source sampleRate:requested message:&message] :
+                  [self->_route changeOutput:uid source:source sampleRate:requested message:&message];
         if (!ok) [self->_route stop];
         NSString *used = self->_route.outputUID;
         double actual = self->_route.actualRate;
@@ -365,7 +444,7 @@ static NSDictionary *OutputForUID(NSArray<NSDictionary *> *outputs, NSString *ui
             self->_bitrate = bitrate;
             self->_error = message;
             if (!ok) [self->_monitor stop];
-            if (ok && self->_sourceRate != requested) [self reconfigure:used restart:NO];
+            if (ok && [self forwardingRate] != requested) [self reconfigure:used restart:NO];
             [self updateIndicator];
         });
     });
@@ -425,7 +504,7 @@ static NSDictionary *OutputForUID(NSArray<NSDictionary *> *outputs, NSString *ui
     }
     double bitrate = MRDevicePCMBitrate(MRDeviceForUID(_usedUID));
     if (bitrate != _bitrate) { _bitrate = bitrate; [self updateIndicator]; }
-    dispatch_async(_audio, ^{ [self->_route refreshMusicProcesses]; });
+    dispatch_async(_audio, ^{ [self->_route refreshAudio]; });
 }
 
 - (void)performDriverOperation:(NSString *)operation {

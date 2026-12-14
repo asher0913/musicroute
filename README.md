@@ -109,10 +109,13 @@ compensation and device conversion.
 - **Apple Music** shows the source sample rate inferred from playback logs. The detector
   recognizes 44.1, 48, 88.2, 96, 176.4, and 192 kHz.
 - **Actual output** shows the device’s nominal sample rate as read back from Core Audio.
-  Compare the two rows to confirm a rate match. A device can support only a subset of
-  the rates. Direct mode keeps the current rate if the requested rate is unavailable.
-  Forwarding picks a supported rate, preferring the closest one in the same 44.1 or
-  48 kHz family before looking at the other family.
+  Both modes use the track rate when the output supports it. For tracks above 96 kHz,
+  both modes look for the highest supported integer divisor if the exact rate is
+  unavailable. For example, 192 kHz can fall back to 96 kHz and 176.4 kHz to 88.2 kHz.
+  Forwarding must also use a rate supported by the virtual driver. If neither the
+  exact rate nor a high-resolution integer fallback is available, direct mode keeps
+  the current rate. Forwarding chooses the nearest supported rate in the same
+  44.1 or 48 kHz family when possible.
 - **PCM bitrate** describes the physical output. MusicRoute multiplies the nominal sample
   rate by the Core Audio–reported bits per frame for the selected stereo channels.
   A 48 kHz output with two 32-bit channels displays **3,072 kb/s**. The compressed

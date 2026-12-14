@@ -190,32 +190,59 @@ NSArray<NSDictionary *> *MROutputs(void) {
     return result;
 }
 
-static double SelectRate(AudioDeviceID device, double request) {
-    NSData *available = ReadList(device, kAudioDevicePropertyAvailableNominalSampleRates, kAudioObjectPropertyScopeGlobal);
-    const AudioValueRange *ranges = available.bytes;
-    if (request <= 0) request = MRDeviceRate(device);
-    if (request <= 0) request = 44100;
+static BOOL SupportsRate(const AudioValueRange *available, NSUInteger count, double rate) {
+    for (NSUInteger i = 0; i < count; i++) {
+        if (rate >= available[i].mMinimum && rate <= available[i].mMaximum) return YES;
+    }
+    return NO;
+}
+
+double MRChooseSampleRate(double request, const AudioValueRange *available, NSUInteger count, BOOL direct) {
+    if (!isfinite(request) || request <= 0) return 0;
+    BOOL hiRes = request > 96000;
+    if (direct) {
+        if (SupportsRate(available, count, request)) return request;
+        if (!hiRes) return 0;
+        double best = 0;
+        for (NSUInteger i = 0; i < count; i++) {
+            double maxRate = fmin(request, available[i].mMaximum);
+            if (maxRate <= 0) continue;
+            // Pick the smallest integer divider whose output fits this hardware range.
+            double rate = request / ceil(request / maxRate);
+            if (rate >= available[i].mMinimum && rate <= maxRate) best = fmax(best, rate);
+        }
+        return best;
+    }
+
+    // Forwarding can use only the rates exposed by the MusicRoute virtual driver.
     BOOL family44 = fmod(request, 44100) == 0;
-    double preferred = 0, closest = 0;
+    double divisor = 0, preferred = 0, closest = 0;
     for (NSUInteger i = 0; i < sizeof(rates) / sizeof(rates[0]); i++) {
         double rate = rates[i];
-        BOOL supported = NO;
-        for (NSUInteger j = 0; j < available.length / sizeof(*ranges); j++)
-            if (rate >= ranges[j].mMinimum && rate <= ranges[j].mMaximum) { supported = YES; break; }
-        if (!supported) continue;
+        if (!SupportsRate(available, count, rate)) continue;
+        if (rate == request) return rate;
+        if (hiRes && fmod(request, rate) == 0) divisor = fmax(divisor, rate);
         if (!closest || fabs(rate - request) < fabs(closest - request)) closest = rate;
         if ((fmod(rate, 44100) == 0) == family44 &&
             (!preferred || fabs(rate - request) < fabs(preferred - request))) preferred = rate;
     }
-    return preferred ?: closest;
+    return divisor ?: preferred ?: closest;
+}
+
+static double SelectRate(AudioDeviceID device, double request, BOOL direct) {
+    NSData *available = ReadList(device, kAudioDevicePropertyAvailableNominalSampleRates, kAudioObjectPropertyScopeGlobal);
+    if (!direct && request <= 0) request = MRDeviceRate(device) ?: 44100;
+    return MRChooseSampleRate(request, available.bytes, available.length / sizeof(AudioValueRange), direct);
 }
 
 BOOL MRSetDirectSampleRate(AudioDeviceID device, double rate, NSString **message) {
-    if (MRDeviceRate(device) != rate && SelectRate(device, rate) != rate) {
+    if (MRDeviceRate(device) == rate && rate > 0) return YES;
+    double target = SelectRate(device, rate, YES);
+    if (!target) {
         if (message) *message = [NSString stringWithFormat:MRText(@"The current output does not support %g kHz."), rate / 1000.0];
         return NO;
     }
-    return MRSetSampleRate(device, rate, message);
+    return MRSetSampleRate(device, target, message);
 }
 
 static NSArray<NSString *> *SourceBundles(MRRouteSource source) {
@@ -730,7 +757,7 @@ failed:
 - (BOOL)changeOutput:(NSString *)uid source:(MRRouteSource)source sampleRate:(double)sampleRate message:(NSString **)message {
     AudioDeviceID physical = MRDeviceForUID(uid);
     AudioDeviceID sink = MRDeviceForUID(MRSinkUID);
-    double rate = SelectRate(physical, sampleRate);
+    double rate = SelectRate(physical, sampleRate, NO);
     if (!physical || !sink || !rate) {
         if (message) *message = MRText(@"The output device has no available sample rates.");
         return NO;

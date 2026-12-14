@@ -30,7 +30,35 @@ int main(int argc, char *argv[]) {
                     return 1;
                 }
             }
-            puts("Rate parsing checks passed (7 cases)");
+            const struct {
+                double request;
+                AudioValueRange available[3];
+                NSUInteger count;
+                double direct, forwarded;
+            } choices[] = {
+                {192000, {{48000, 48000}, {96000, 96000}}, 2, 96000, 96000},
+                {176400, {{96000, 96000}, {88200, 88200}}, 2, 88200, 88200},
+                {192000, {{48000, 48000}, {96000, 96000}, {192000, 192000}}, 3, 192000, 192000},
+                {176400, {{88200, 88200}, {176400, 176400}}, 2, 176400, 176400},
+                {192000, {{48000, 48000}, {64000, 64000}}, 2, 64000, 48000},
+                {176400, {{48000, 48000}, {44100, 44100}}, 2, 44100, 44100},
+                {192000, {{8000, 100000}}, 1, 96000, 96000},
+                {192000, {{88200, 88200}}, 1, 0, 88200},
+                {96000, {{48000, 48000}}, 1, 0, 48000},
+                {44100, {{48000, 48000}, {88200, 88200}}, 2, 0, 88200},
+                {48000, {{48000, 48000}}, 1, 48000, 48000},
+                {192000, {{0, 0}}, 0, 0, 0},
+            };
+            for (NSUInteger i = 0; i < sizeof(choices) / sizeof(choices[0]); i++) {
+                double direct = MRChooseSampleRate(choices[i].request, choices[i].available, choices[i].count, YES);
+                double forwarded = MRChooseSampleRate(choices[i].request, choices[i].available, choices[i].count, NO);
+                if (direct != choices[i].direct || forwarded != choices[i].forwarded) {
+                    fprintf(stderr, "Rate selection case %lu failed: direct %.0f, forwarded %.0f\n",
+                            (unsigned long)i + 1, direct, forwarded);
+                    return 1;
+                }
+            }
+            puts("Rate parsing and device rate selection checks passed");
             return 0;
         }
         if (argc == 4 && strcmp(argv[1], "--follow-test") == 0) {

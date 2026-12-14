@@ -28,6 +28,7 @@ BOOL MRDriverSupportsVisibility(void);
 double MRDeviceRate(AudioDeviceID device);
 MRPCMOutputFormat MRDevicePCMFormat(AudioDeviceID device);
 double MRDevicePCMBitrate(AudioDeviceID device);
+double MRChooseSampleRate(double requested, const AudioValueRange * _Nullable available, NSUInteger count, BOOL direct);
 BOOL MRSetSampleRate(AudioDeviceID device, double rate, NSString * _Nullable * _Nullable message);
 BOOL MRSetDirectSampleRate(AudioDeviceID device, double rate, NSString * _Nullable * _Nullable message);
 void MRRecoverRoute(void);
